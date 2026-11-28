@@ -1,0 +1,112 @@
+# dsh-coder
+
+为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 增加一个类 VS Code 的**代码模式**工作台：左侧资源管理器、中间 Monaco 多标签编辑器与终端、右侧官方 Agent 对话面板。
+
+它作为独立的树外（out-of-tree）插件发布，不修改 dsh 任何既有包，安装后从侧边栏进入代码模式，退出即回到原来的对话界面。
+
+## 功能
+
+- **三栏工作台**：资源管理器 / 编辑器 / 对话，列宽可拖拽、双击复位，布局记忆在 `localStorage`。
+- **Monaco 编辑器**：多标签、语法高亮、查找替换、撤销重做、未保存标记、`Cmd/Ctrl+S` 保存、编辑基线冲突提示。
+- **资源管理器（VS Code 形态）**：标题栏工具栏（新建文件 / 新建文件夹 / 刷新 / 全部折叠 / 更多菜单）；可折叠的「打开的编辑器」区；根文件夹行；22px 行高、每级 8px 缩进参考线与类型着色的文件图标；聚焦树后直接键入即可按名称过滤（匹配高亮、目录显示匹配数、`Esc` 清除）；按会话工作区懒加载，目录级 `changes` 订阅自动刷新（折叠即取消），Agent 修改行尾圆点；保留右键菜单、行内重命名、删除、复制/剪切/粘贴；窄窗口折叠为 48px 图标栏，hover 展开浮层。
+- **对话面板**：通过官方 `conversation.content` Component Factory 以 `embedded` 变体复用，流式回复、工具调用卡片、输入框、模型选择都是原生实现。
+- **Agent 改动 diff**：外部写入磁盘后标签页提示，可就地打开「磁盘最新 ↔ 编辑器内容」的 Monaco Diff 视图。
+- **内置终端**：xterm 终端，多标签、自适应尺寸，走官方 `remote.terminal` 的 attach 协议（快照 + 有序输出 + 序列化输入）。
+
+## 安装
+
+```bash
+# 从本地目录安装（会链接，使用该目录自己的 node_modules）
+dsh plugin --profile coder add /path/to/dsh-coder
+
+# 或发布后用包名安装
+dsh plugin --profile coder add dsh-coder
+
+# 检查组合树，确认出现 # == dsh-coder 层
+dsh --profile coder --dump-config
+
+# 启动 Web UI
+dsh --profile coder web
+```
+
+`dsh plugin add` 支持 `./dir`、`github:user/repo` 与 npm 包名。git 安装会执行本包的 `prepare` 脚本构建产物，需要在 dsh 的 `allowBuilds` 中放行。
+
+## 使用
+
+1. 打开 dsh Web UI，在对话面板右上角点击 **Code** 进入代码模式；左侧边栏会自动收起，把整块主区域让给工作台（左上角的展开按钮仍在）。
+2. 若当前没有会话，先选择一个工作区/会话；代码模式跟随该会话的工作区根目录。
+3. 资源管理器单击目录展开/折叠、单击文件在中间打开；聚焦树后直接键入可按名称过滤（`Esc` 清除），`F2` 重命名、`Delete` 删除；右侧对话照常发消息。
+4. `Cmd/Ctrl+S` 保存，`Cmd/Ctrl+J` 开关终端，`Cmd/Ctrl+Shift+E` 回到对话界面；退出时代码模式会恢复你原来的侧边栏状态。
+
+## 版本兼容
+
+`engines.dsh` 声明为 `>=0.2.2-0 <0.2.4`，即同时支持 0.2.2 与 0.2.3。与 0.2.2 的差异已按源码核对：
+
+| 依赖点 | 0.2.2 | 0.2.3 | 处理 |
+| --- | --- | --- | --- |
+| `conversation.content` 工厂 | 存在，入参 `variant/phase/hero` | 另含 `onWorkspaceSelected` | 两者都传；0.2.2 忽略多余字段 |
+| `main` keyed 槽 + `layout.selectPanel` | 一致 | 一致 | 直接使用 |
+| `conversation.session.header.utilities` 注册 | 存在（list） | 一致 | 右上角 Code 入口注册于此 |
+| `layout.toggleSidebar` | 存在 | 一致 | 进入代码模式时收起左侧栏，退出时恢复 |
+| `slots.inject(key, function*)` | 一致 | 一致 | 用 generator 形式 |
+| `workspaceFiles.read/list/changes` | 线上标识为 SessionId（Typert lookup 解析 scope） | 同 | 传 sessionId 即可 |
+| `terminal.*` | 首参是 `Agent`，线上标识为 SessionId | 同 | 传 sessionId 即可 |
+| `retainedBy.mainView` | 由 `ui-session` 声明 | 同 | 用它定位当前会话 |
+| 会话摘要工作目录 | 可能缺失 | 可能缺失 | 缺失时调宿主 `root` 接口 |
+
+因此切换版本不需要改客户端代码，只需安装对应版本的 dsh；`ConversationContentInputProps` 的多余字段由 React 忽略，不做版本分支。
+
+## 写盘通道
+
+dsh 的 `workspaceFiles` Remote 明确只读，因此本插件的宿主半注册了一个受鉴权的 POST 路由 `/dsh-coder/api`（`auth: required`），提供：
+
+| op | 说明 |
+| --- | --- |
+| `read` / `stat` | 读取文本内容与版本哈希 |
+| `write` | 原子写（临时文件 + rename），`expectedVersion` 乐观并发 |
+| `list` / `mkdir` / `remove` | 目录浏览与创建/删除 |
+| `root` | 返回该会话解析后的工作区根（摘要缺路径时使用） |
+
+所有路径先按会话解析工作区根（`workspaceFiles.scopeOf`），再拒绝 `..`、绝对路径逃逸、符号链接逃逸与 `.git` 内部写入；单文件大小上限 8 MiB，写入前二次校验版本。
+
+## 开发
+
+```bash
+npm install          # 安装依赖（prepare 会先跑一次构建）
+npm run build        # 构建 worker → 内联 → host lib/index.js + client lib/client.js
+npm run typecheck    # tsc --noEmit
+npm test             # host 单元/集成测试 + 客户端 bundle 冒烟测试
+```
+
+构建约定与 dsh 的客户端加载器一致：
+
+- `lib/client.js` 是一个 CommonJS 闭包工厂，外包 `window.__ModuleLoader__.load({ id, factory })`。
+- 只有平台模块（`react`、`react-dom`、`@deepseek-ai/cordis` 等）保持外部 `require`，Monaco / xterm 与全部业务代码内联，因此单文件约 5.7 MB（gzip 约 1.4 MB）。
+- Monaco 的 `editor.worker` 单独打成 IIFE 后作为字符串内联，运行时用 Blob URL 构造 worker，避免依赖宿主的资源路由。
+- Monaco 与 xterm 的 CSS 由构建插件收集为文本，首次挂载时注入一个 `<style>`。
+
+### 目录
+
+```
+src/index.ts                  宿主插件：路由注册与错误映射
+src/host/files.ts             读写核心：路径校验、原子写、版本哈希
+src/client/index.ts           客户端插件：注册 main 面板、会话作用域槽、侧边栏入口
+src/client/panel/             对话头部入口、工作台外壳、会话发现
+src/client/explorer/          目录树、Open Editors 与变更订阅
+src/client/editor/            Monaco 引导、标签编辑、Diff 视图、worker 入口
+src/client/chat/              embedded 变体的官方对话
+src/client/terminal/          xterm + remote.terminal attach 客户端
+src/client/ui/                图标与设计 token 样式
+```
+
+## 已知限制
+
+- **语言智能**：Monaco 只带内置 Monarch 高亮与基础编辑能力，未接入 TypeScript/JSON 语言服务 worker，也没有 LSP 补全。
+- **平台**：写盘通道走同源 HTTP，面向 Web UI；Desktop（`file://` + IPC fetch）需另行验证。
+- **终端**：未实现 `retain` 长连接保活，长时间空闲后终端可能被宿主回收；重连后以快照恢复屏幕。
+- **diff 基线**：对比的是「编辑器载入/保存时的内容」与「磁盘最新内容」，暂未接入 git HEAD。
+- **端到端验证**：本仓库未在已启动的 dsh Web UI 上跑过 Playwright 冒烟；当前验证覆盖宿主路由集成测试、路径安全单测与客户端 bundle 加载/注册冒烟。
+
+## License
+
+MIT

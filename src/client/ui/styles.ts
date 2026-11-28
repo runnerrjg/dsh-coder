@@ -1,0 +1,1153 @@
+/**
+ * Every stylesheet the workbench owns, written as one string so the client
+ * bundle can install it without the host's stylesheet handoff. Colors come
+ * from dsh design tokens with the palette of this plugin as the fallback.
+ */
+export const CSS = `
+.dc-root {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-layer-1, #0f1115);
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+  font-family: var(--dsw-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif);
+  font-size: 13px;
+}
+
+/* In dark mode the workbench paints the editor palette — VS Code's Dark Modern —
+   instead of the host's blue-tinted layers: the chrome sits one step below the
+   code surface the way an editor window layers its panels, and the neutral greys
+   keep syntax colors readable. Light mode keeps following the host tokens. */
+body[data-ds-dark-theme] .dc-root {
+  /* 181818 chrome, 1F1F1F editor, 202020 floating widgets. */
+  --dsw-alias-bg-layer-1: #181818;
+  --dsw-alias-bg-layer-2: #1f1f1f;
+  --dsw-alias-bg-layer-3: #202020;
+  --dsw-alias-border-l1: #262626;
+  --dsw-alias-border-l2: #2b2b2b;
+  --dsw-alias-border-l3: #454545;
+  --dsw-alias-label-primary: #cccccc;
+  --dsw-alias-label-secondary: #9d9d9d;
+  --dsw-alias-label-tertiary: #6e7681;
+  --dsw-alias-label-primary-foreground: #ffffff;
+  --dsw-alias-interactive-bg-hover: #2a2d2e;
+  --dsw-alias-interactive-bg-hover-accent: #37373d;
+  --dsw-alias-state-business-primary: #0078d4;
+  --dsw-alias-state-business-tertiary: #37373d;
+  --dsw-alias-state-success-primary: #89d185;
+  --dsw-alias-state-warn-primary: #cca700;
+  --dsw-alias-state-warn-tertiary: #ea5c0055;
+  --dsw-alias-state-error-primary: #f85149;
+  --dsw-alias-link: #4daafc;
+  --dsw-alias-button-primary-fill: #0078d4;
+  --dsw-alias-button-primary-hover: #026ec1;
+  --dsw-alias-border-selected: #0078d4;
+  --dsw-alias-bg-multi-select: #37373d;
+}
+
+/* Toolbar of the workbench. On macOS the window chrome floats over the panel's
+   top-left: the traffic lights plus the host's leading controls, which appear
+   exactly while the sidebar is folded — the state this panel puts the shell in.
+   The frame publishes the band they occupy as --dsh-frame-leading-clearance, so
+   the toolbar's own controls start after it instead of stacking the explorer
+   toggle and the path underneath the native buttons. */
+.dc-topbar {
+  height: 40px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 0 max(10px, var(--dsh-frame-leading-clearance, 0px));
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+  background: var(--dsw-alias-bg-layer-1, #0f1115);
+  -webkit-app-region: drag;
+}
+
+.dc-topbar > * { -webkit-app-region: no-drag; }
+
+.dc-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary, #8a93a3);
+  font-size: 13px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dc-crumb { color: var(--dsw-alias-label-secondary, #8a93a3); }
+.dc-crumb:last-child { color: var(--dsw-alias-label-primary, #e6e9ef); }
+.dc-crumb-sep { opacity: 0.4; }
+
+.dc-spacer { flex: 1 1 auto; }
+
+.dc-iconbtn {
+  height: 26px;
+  min-width: 26px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid transparent;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #8a93a3);
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+@media (hover: hover) {
+  .dc-iconbtn:hover { background: var(--dsw-alias-bg-layer-3, #1e232b); color: var(--dsw-alias-label-primary, #e6e9ef); }
+}
+.dc-iconbtn:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary, #4d6bfe); outline-offset: 1px; }
+.dc-iconbtn[data-active="true"] {
+  background: var(--dsw-alias-state-business-tertiary);
+  color: var(--dsw-alias-state-business-primary, #4d6bfe);
+}
+.dc-iconbtn[data-primary="true"] {
+  background: var(--dsw-alias-button-primary-fill, #4d6bfe);
+  color: var(--dsw-alias-label-primary-foreground, #fff);
+  border-color: transparent;
+}
+@media (hover: hover) {
+  .dc-iconbtn[data-primary="true"]:hover { background: var(--dsw-alias-button-primary-hover, #3b5bfd); color: var(--dsw-alias-label-primary-foreground, #fff); }
+}
+
+/* Conversation-header entry that opens the workbench from the top-right. */
+.dc-entry {
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 500;
+}
+/* The glyph carries the product accent so the entry reads as a mode switch
+   rather than one more grey header icon. */
+.dc-entry svg { color: var(--dsw-alias-state-business-primary); }
+@media (hover: hover) {
+  .dc-entry:hover { color: var(--dsw-alias-label-primary); }
+}
+.dc-entry-label { font-weight: 500; }
+/* The label is the first thing to go when the header row runs out of room. */
+@media (max-width: 1100px) {
+  .dc-entry-label { display: none; }
+}
+
+.dc-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+.dc-explorer {
+  flex: 0 0 auto;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+  background: var(--dsw-alias-bg-layer-1, #0f1115);
+}
+
+/* Narrow frame: the explorer becomes a 48px icon rail and reveals the full
+   tree over the editor on hover or keyboard focus. */
+.dc-explorer[data-narrow="true"] {
+  position: relative;
+  flex: 0 0 48px;
+  width: 48px;
+  min-width: 48px;
+  border-right: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+}
+.dc-explorer-rail {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 0;
+}
+.dc-explorer-rail-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin-bottom: 4px;
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+}
+.dc-explorer-flyout {
+  display: none;
+  position: absolute;
+  left: 48px;
+  top: 0;
+  bottom: 0;
+  width: 264px;
+  z-index: 7;
+  flex-direction: column;
+  border-right: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+  background: var(--dsw-alias-bg-layer-1, #0f1115);
+  box-shadow: var(--dsw-elevation-panel);
+}
+.dc-explorer[data-narrow="true"]:hover .dc-explorer-flyout,
+.dc-explorer[data-narrow="true"]:focus-within .dc-explorer-flyout {
+  display: flex;
+}
+.dc-explorer-flyout .dc-explorer-head { height: 34px; }
+
+/* View title bar: title on the left, view actions on the right. */
+.dc-explorer-head {
+  height: 35px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 4px 0 12px;
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+}
+.dc-explorer-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dsw-alias-label-secondary, #8a93a3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Scroll host: Open Editors and the root row scroll with the tree. */
+.dc-explorer-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 8px;
+}
+
+/* Collapsible group such as Open Editors. */
+.dc-section {
+  display: flex;
+  flex-direction: column;
+}
+.dc-section-head {
+  height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding-right: 4px;
+  color: var(--dsw-alias-label-secondary, #8a93a3);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.dc-section-twistie {
+  width: 16px;
+  height: 16px;
+  margin-left: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+  cursor: pointer;
+}
+.dc-section-title {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dc-tree {
+  flex: 1 1 auto;
+  min-height: 0;
+  outline: none;
+  padding-bottom: 4px;
+}
+
+/* One list row: 22px like VS Code's explorer, whole-row selection, no accent
+   bar on the left. */
+.dc-row {
+  width: 100%;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 22px;
+  text-align: left;
+  cursor: pointer;
+  position: relative;
+  user-select: none;
+}
+@media (hover: hover) {
+  .dc-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
+.dc-row[data-selected] {
+  background: var(--dsw-alias-bg-multi-select);
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+}
+.dc-row:focus-visible {
+  outline: 1px solid var(--dsw-alias-border-selected, #4d6bfe);
+  outline-offset: -1px;
+}
+
+/* Indent guides: one 8px cell per level, each drawing its own hairline. */
+.dc-indents { display: inline-flex; height: 100%; flex: 0 0 auto; }
+.dc-indent {
+  width: 8px;
+  height: 100%;
+  flex: 0 0 auto;
+  border-left: 0.5px solid var(--dsw-alias-border-l1, #1e2228);
+}
+.dc-twistie {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+}
+.dc-row-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Secondary path shown by Open Editors rows. */
+.dc-row-desc {
+  flex: 0 1 auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+  font-size: 12px;
+}
+.dc-row-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-warn-primary, #f0883e);
+}
+/* Match count a filtered directory carries. */
+.dc-badge {
+  flex: 0 0 auto;
+  min-width: 15px;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 7px;
+  background: var(--dsw-alias-state-business-tertiary);
+  color: var(--dsw-alias-state-business-primary, #4d6bfe);
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+}
+/* Per-row close action in Open Editors, revealed on hover or selection. */
+.dc-row-close {
+  display: none;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+  cursor: pointer;
+}
+.dc-row-editor:hover .dc-row-close,
+.dc-row-editor[data-selected] .dc-row-close { display: inline-flex; }
+@media (hover: hover) {
+  .dc-row-close:hover {
+    background: var(--dsw-alias-interactive-bg-hover-accent);
+    color: var(--dsw-alias-label-primary, #e6e9ef);
+  }
+}
+.dc-row-root { padding-left: 4px; }
+.dc-row-editor { padding-left: 4px; }
+.dc-tree .dc-row { padding-left: 4px; }
+/* The section header is 22px tall, so its action must not use the 26px slot. */
+.dc-section-head .dc-iconbtn { width: 18px; height: 18px; }
+
+/* Type-to-filter bar, shown only while a filter is active. */
+.dc-find {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 6px 4px;
+  padding: 0 4px 0 6px;
+  border: 0.5px solid var(--dsw-alias-border-l3, #262b33);
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: var(--dsw-alias-bg-layer-1, #0f1115);
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+}
+.dc-find-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+}
+.dc-find-count { flex: 0 0 auto; font-size: 12px; }
+.dc-hit {
+  background: var(--dsw-alias-state-warn-tertiary);
+  color: inherit;
+  border-radius: 2px;
+}
+.dc-tree-empty {
+  padding: 10px 12px;
+  font-size: 13px;
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+}
+
+/* Cut rows appear semi-transparent */
+.dc-row[data-cut] {
+  opacity: 0.45;
+}
+
+/* Renaming row (non-interactive wrapper) */
+.dc-row-renaming {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 22px;
+  padding: 0 6px 0 0;
+  box-sizing: border-box;
+}
+
+/* View action "more" menu. */
+.dc-more { position: relative; display: inline-flex; }
+.dc-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 9;
+  min-width: 184px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  border: 0.5px solid var(--dsw-alias-border-l3, #262b33);
+  border-radius: var(--dsw-radius-md, 8px);
+  background: var(--dsw-alias-bg-layer-3, #1e232b);
+  box-shadow: var(--dsw-elevation-panel);
+}
+.dc-menu-item {
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #8a93a3);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .dc-menu-item:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
+.dc-menu-check { width: 12px; display: inline-flex; flex: 0 0 auto; }
+.dc-menu-hint { margin-left: auto; color: var(--dsw-alias-label-tertiary, #5a6373); }
+
+/* Inline rename input */
+.dc-rename-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--dsw-alias-state-business-primary, #4d6bfe);
+  border-radius: 4px;
+  background: var(--dsw-alias-bg-layer-1, #0f1115);
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+/* Context menu */
+.dc-ctxmenu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 160px;
+  padding: 4px 0;
+  border: 0.5px solid var(--dsw-alias-border-l3, #3a4152);
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-3, #1e232b);
+  box-shadow: var(--dsw-elevation-panel, 0 8px 24px #0006);
+  user-select: none;
+}
+
+.dc-ctxmenu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .dc-ctxmenu-item:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
+.dc-ctxmenu-item[data-danger="true"] { color: var(--dsw-alias-state-error-primary, #f85149); }
+
+.dc-ctxmenu-sep {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--dsw-alias-border-l2, #262b33);
+}
+
+/* Delete confirmation modal */
+.dc-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  background: rgba(0,0,0,0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dc-modal {
+  min-width: 300px;
+  max-width: 420px;
+  padding: 20px 24px;
+  border: 0.5px solid var(--dsw-alias-border-l3, #3a4152);
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-layer-3, #1e232b);
+  box-shadow: var(--dsw-elevation-panel, 0 8px 24px #0006);
+}
+
+.dc-modal-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+  margin-bottom: 10px;
+}
+
+.dc-modal-body {
+  font-size: 13px;
+  color: var(--dsw-alias-label-secondary, #8a93a3);
+  margin-bottom: 18px;
+  line-height: 1.6;
+}
+
+.dc-modal-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.dc-iconbtn[data-danger="true"] {
+  background: var(--dsw-alias-state-error-primary, #f85149);
+  color: #fff;
+  border-color: transparent;
+}
+@media (hover: hover) {
+  .dc-iconbtn[data-danger="true"]:hover { background: #da3633; }
+}
+
+/* Clipboard indicator bar at bottom of explorer */
+.dc-clipboard-hint {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+  border-top: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+  background: var(--dsw-alias-bg-layer-1, #0f1115);
+}
+.dc-clipboard-clear {
+  margin-left: auto;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .dc-clipboard-clear:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary, #e6e9ef); }
+}
+
+
+.dc-maincol {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--dsw-alias-bg-layer-2, #161a20);
+}
+
+.dc-tabs {
+  flex: 0 0 auto;
+  height: 36px;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px 6px 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  background: var(--dsw-alias-bg-layer-1, #0f1115);
+}
+.dc-tabs::-webkit-scrollbar { display: none; }
+
+.dc-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  max-width: 200px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: var(--dsw-radius-sm, 8px) var(--dsw-radius-sm, 8px) 0 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #8a93a3);
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .dc-tab:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
+.dc-tab[data-active="true"] {
+  background: var(--dsw-alias-bg-layer-2, #161a20);
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+  border-color: var(--dsw-alias-border-l2, #262b33);
+}
+.dc-tab-name { overflow: hidden; text-overflow: ellipsis; }
+.dc-tab-dirty { width: 6px; height: 6px; border-radius: 50%; background: var(--dsw-alias-state-business-primary, #4d6bfe); }
+/* An agent write waiting for review: distinct from an unsaved user edit. */
+.dc-tab-review { width: 6px; height: 6px; border-radius: 50%; background: var(--dsw-alias-state-warn-primary, #f0883e); }
+.dc-tab-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.5;
+}
+@media (hover: hover) {
+  .dc-tab-close:hover { opacity: 1; background: var(--dsw-alias-interactive-bg-hover-accent); }
+}
+
+.dc-editor-wrap { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+/* The editor sits in the flex flow below the tab strip; an absolutely
+   positioned canvas would paint over the tabs. */
+.dc-editor { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; }
+/* Holds the editor and the preview overlay that can cover it. */
+.dc-editor-stack { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+
+/* Breadcrumbs: path segments with a per-directory picker, plus the view
+   actions (Markdown preview, language mode) on the right. */
+.dc-breadcrumbs {
+  flex: 0 0 auto;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1, #1e2228);
+  background: var(--dsw-alias-bg-layer-2, #161a20);
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+  font-size: 12px;
+  white-space: nowrap;
+}
+/* No overflow clipping here: a crumb's picker is absolutely positioned and
+   would be cut off by it. Segments truncate on their own instead. */
+.dc-crumb-list { display: flex; align-items: center; gap: 2px; flex: 0 1 auto; min-width: 0; }
+.dc-crumb-wrap { position: relative; display: inline-flex; align-items: center; min-width: 0; }
+.dc-crumb-sep { flex: 0 0 auto; }
+.dc-crumb-item {
+  min-width: 0;
+  max-width: 180px;
+  height: 20px;
+  padding: 0 5px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .dc-crumb-item:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary, #e6e9ef); }
+}
+.dc-crumb-item[data-current="true"] { color: var(--dsw-alias-label-secondary, #8a93a3); }
+.dc-crumb-item[aria-expanded="true"] { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary, #e6e9ef); }
+.dc-crumb-sep { opacity: 0.5; }
+.dc-crumb-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 40;
+  width: max-content;
+  min-width: 200px;
+  max-width: 320px;
+  max-height: 320px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  border: 0.5px solid var(--dsw-alias-border-l3, #262b33);
+  border-radius: var(--dsw-radius-md, 8px);
+  background: var(--dsw-alias-bg-layer-3, #1e232b);
+  box-shadow: var(--dsw-elevation-panel);
+}
+.dc-crumb-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #8a93a3);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .dc-crumb-row:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary, #e6e9ef); }
+}
+/* The last crumb sits near the view actions, so its picker opens leftwards. */
+.dc-crumb-wrap:last-child .dc-crumb-menu { left: auto; right: 0; }
+.dc-crumb-row[data-current="true"] { color: var(--dsw-alias-label-primary, #e6e9ef); }
+.dc-crumb-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-crumb-empty { padding: 6px 8px; color: var(--dsw-alias-label-tertiary, #5a6373); }
+.dc-lang { position: relative; display: inline-flex; }
+.dc-lang-menu { left: auto; right: 0; max-height: 320px; }
+
+/* Rendered Markdown over the editor; the Monaco instance stays mounted. */
+.dc-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  background: var(--dsw-alias-bg-layer-2, #161a20);
+}
+.dc-preview-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 16px 28px 48px;
+  overflow: auto;
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+  font-size: 13px;
+  line-height: 1.75;
+}
+.dc-preview-body > :first-child { margin-top: 0; }
+.dc-preview-body h1,
+.dc-preview-body h2,
+.dc-preview-body h3,
+.dc-preview-body h4,
+.dc-preview-body h5,
+.dc-preview-body h6 { margin: 20px 0 8px; font-weight: 600; line-height: 1.35; }
+.dc-preview-body h1 { font-size: 20px; }
+.dc-preview-body h2 { font-size: 18px; }
+.dc-preview-body h3 { font-size: 16px; }
+.dc-preview-body h4 { font-size: 14px; }
+.dc-preview-body h5,
+.dc-preview-body h6 { font-size: 13px; }
+.dc-preview-body p { margin: 0 0 10px; }
+.dc-preview-body a { color: var(--dsw-alias-link, #7dcfff); text-decoration: none; }
+.dc-preview-body a:hover { text-decoration: underline; }
+.dc-preview-body code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--dsw-alias-bg-layer-3, #1e232b);
+  font-family: var(--ds-font-family-code, "SF Mono", "JetBrains Mono", "Fira Code", Consolas, monospace);
+  font-size: 12px;
+}
+.dc-preview-body pre {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-1, #0f1115);
+}
+.dc-preview-body pre code { padding: 0; background: transparent; line-height: 1.6; }
+.dc-preview-body ul,
+.dc-preview-body ol { margin: 0 0 10px; padding-left: 22px; }
+.dc-preview-body li { margin: 2px 0; }
+.dc-preview-body blockquote {
+  margin: 0 0 12px;
+  padding: 2px 12px;
+  border-left: 2px solid var(--dsw-alias-border-l3, #262b33);
+  color: var(--dsw-alias-label-secondary, #8a93a3);
+}
+.dc-preview-body hr { height: 1px; margin: 16px 0; border: 0; background: var(--dsw-alias-border-l2, #262b33); }
+.dc-preview-body table { margin: 0 0 12px; border-collapse: collapse; }
+.dc-preview-body th,
+.dc-preview-body td {
+  padding: 5px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+  text-align: left;
+  vertical-align: top;
+}
+.dc-preview-body th { background: var(--dsw-alias-bg-layer-3, #1e232b); font-weight: 600; }
+
+.dc-empty {
+  position: absolute;
+  top: 36px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+  font-size: 13px;
+}
+.dc-empty-title { color: var(--dsw-alias-label-secondary, #8a93a3); font-size: 14px; font-weight: 600; }
+.dc-kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 0.5px solid var(--dsw-alias-border-l3, #262b33);
+  border-radius: 5px;
+  background: var(--dsw-alias-bg-layer-1, #0f1115);
+  font-family: var(--ds-font-family-code, "SF Mono", "JetBrains Mono", "Fira Code", Consolas, monospace);
+  font-size: 12px;
+}
+
+.dc-banner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+  background: var(--dsw-alias-state-warn-tertiary);
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+}
+
+.dc-chat {
+  /* The column's frame owns the width (the splitter writes it), so the pane
+     fills that frame instead of sizing to the embedded Conversation body. */
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+  background: var(--dsw-alias-bg-layer-1, #0f1115);
+}
+.dc-chat-head {
+  height: 34px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary, #8a93a3);
+}
+.dc-chat-body { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+
+.dc-splitter {
+  flex: 0 0 auto;
+  width: 4px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background 120ms ease;
+}
+@media (hover: hover) {
+  .dc-splitter:hover { background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 55%, transparent); }
+}
+.dc-splitter[data-dragging="true"] { background: var(--dsw-alias-state-business-primary, #4d6bfe); }
+.dc-splitter-h { width: auto; height: 4px; cursor: row-resize; }
+
+.dc-terminal {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+  background: var(--dsw-alias-bg-layer-1, #0f1115);
+}
+.dc-terminal-head {
+  height: 30px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+}
+.dc-terminal-body { flex: 1 1 auto; min-height: 0; padding: 0 4px 4px; }
+
+.dc-status {
+  height: 24px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+  background: var(--dsw-alias-bg-layer-1, #0f1115);
+  border-top: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+}
+.dc-status-ok { color: var(--dsw-alias-state-success-primary, #3fb950); }
+.dc-status-warn { color: var(--dsw-alias-state-warn-primary, #f0883e); }
+
+/* Full-panel overlay (currently the diff view): the editor surface, not the
+   chrome, because Monaco paints its own columns over it. */
+.dc-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  background: var(--dsw-alias-bg-layer-2, #161a20);
+}
+.dc-overlay-head {
+  height: 36px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+  font-size: 13px;
+}
+.dc-overlay-body { flex: 1 1 auto; min-height: 0; position: relative; }
+/* Monaco measures its container, which has no content of its own here. */
+.dc-overlay-body > .dc-editor { position: absolute; inset: 0; }
+
+/* Agent write review: the inline diff plus one accept action per hunk. */
+.dc-review-count { font-size: 12px; color: var(--dsw-alias-label-secondary, #8a93a3); }
+.dc-review-zone {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  margin: 2px 0 2px 10px;
+  padding: 0 10px;
+  border: 0.5px solid var(--dsw-alias-state-business-primary, #4d6bfe);
+  border-radius: 5px;
+  background: var(--dsw-alias-bg-layer-3, #1e232b);
+  color: var(--dsw-alias-state-business-primary, #4d6bfe);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .dc-review-zone:hover { background: var(--dsw-alias-interactive-bg-hover-accent); }
+}
+
+.dc-panel-empty {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 32px;
+  text-align: center;
+  color: var(--dsw-alias-label-secondary, #8a93a3);
+}
+.dc-panel-empty h2 { margin: 0; font-size: 16px; font-weight: 600; color: var(--dsw-alias-label-primary, #e6e9ef); }
+.dc-panel-empty p { margin: 0; max-width: 460px; font-size: 13px; line-height: 1.7; }
+
+.dc-inline-form {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+}
+.dc-inline-form input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border: 0.5px solid var(--dsw-alias-border-l3, #262b33);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-1, #0f1115);
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+  font-family: inherit;
+  font-size: 13px;
+}
+.dc-inline-form input:focus { outline: none; border-color: var(--dsw-alias-state-business-primary, #4d6bfe); }
+
+.dc-toast {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 8;
+  max-width: 380px;
+  padding: 8px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l3, #262b33);
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-layer-3, #1e232b);
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+  font-size: 13px;
+  box-shadow: var(--dsw-elevation-panel, 0 8px 24px #0006);
+}
+.dc-toast[data-kind="error"] { border-color: var(--dsw-alias-state-error-primary); }
+
+/* Monaco takes its own fonts and backgrounds; align them with the shell. */
+.dc-root .monaco-editor,
+.dc-root .monaco-diff-editor { --vscode-editor-background: transparent; }
+.dc-root .monaco-editor .margin { background: transparent !important; }
+
+/* The context menu is appended outside the editor element, so it only sees the
+   standalone theme's palette. Re-declare the panel palette from the host tokens
+   at its own root, so the menu matches the rest of the workbench instead of the
+   standalone defaults. */
+.context-view.monaco-component {
+  --vscode-menu-background: var(--dsw-alias-bg-layer-3, #1e232b);
+  --vscode-menu-foreground: var(--dsw-alias-label-primary, #e6e9ef);
+  --vscode-menu-border: var(--dsw-alias-border-l3, #262b33);
+  --vscode-menu-separatorBackground: var(--dsw-alias-border-l2, #262b33);
+  --vscode-menu-selectionBorder: transparent;
+  --vscode-list-hoverBackground: var(--dsw-alias-interactive-bg-hover, #ffffff14);
+  --vscode-list-hoverForeground: var(--dsw-alias-label-primary, #e6e9ef);
+  --vscode-descriptionForeground: var(--dsw-alias-label-secondary, #8a93a3);
+  --vscode-disabledForeground: var(--dsw-alias-label-tertiary, #5a6373);
+  --vscode-widget-shadow: #00000066;
+  --vscode-keybindingLabel-background: var(--dsw-alias-bg-layer-1, #0f1115);
+  --vscode-keybindingLabel-foreground: var(--dsw-alias-label-secondary, #8a93a3);
+  --vscode-keybindingLabel-border: var(--dsw-alias-border-l3, #262b33);
+  --vscode-keybindingLabel-bottomBorder: var(--dsw-alias-border-l2, #262b33);
+  /* Monaco 0.58 builds the menu outline, corners and shadow from workbench
+     tokens the standalone theme never publishes. An undefined token makes the
+     whole shorthand invalid at computed-value time, so the menu loses its
+     border, its radius and its shadow instead of degrading to a 1px line. */
+  --vscode-strokeThickness: 0px;
+  --vscode-cornerRadius-large: var(--dsw-radius-md, 12px);
+  --vscode-cornerRadius-medium: var(--dsw-radius-xs, 4px);
+  /* The host draws menu outlines with the 0.5px stroke inside the elevation
+     panel shadow, so the hairline survives the zero border width above. */
+  --vscode-shadow-lg:
+    var(--dsw-elevation-panel, 0 0 0 0.5px var(--dsw-alias-border-l3, #262b33), 0 8px 24px #00000066);
+  color: var(--vscode-menu-foreground);
+}
+/* Paint the panel root itself: the menu's scroll surface only covers its own
+   content, so submenu gaps and rounded corners would otherwise show the page. */
+.context-view.monaco-menu-container.monaco-component {
+  background-color: var(--vscode-menu-background);
+  color: var(--vscode-menu-foreground);
+}
+
+/* Code entry pinned to the window chrome. It rides the frame overlay layer, so
+   it is absolute against the whole window; the product publishes its header
+   seats only where a Conversation renders them, which is why blank Sessions and
+   global panels need this one. */
+.dc-shell-entry {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 21;
+  height: 24px;
+  padding: 0 8px;
+  display: none;
+  align-items: center;
+  gap: 5px;
+  border: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-2, #161a20);
+  color: var(--dsw-alias-label-secondary, #8a93a3);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+/* Shown only where the header seat cannot carry the entry: a blank Session
+   hides its utilities row, and an entry page (plugin manager, settings) has no
+   Conversation header at all. A rendered utilities entry and the workbench
+   itself (which has its own 对话 action) both own their copy. */
+body:has([data-conversation-header-corner]) .dc-shell-entry,
+body:has([data-global-panel]) .dc-shell-entry { display: inline-flex; }
+body:has([data-dsh-coder-entry]) .dc-shell-entry,
+body:has([data-dsh-coder-root]) .dc-shell-entry { display: none; }
+/* Inside a Conversation the entry shares the header's 30px title row and stops
+   8px before the corner control (the right-sidebar toggle), so both copies of
+   the entry sit on the same line. */
+body:has([data-conversation-header-corner]) .dc-shell-entry {
+  top: 13px;
+  right: 48px;
+}
+/* The Windows caption row is the chrome band: keep the entry beside the native
+   window controls there instead of over the header row below it. */
+html[data-windows-titlebar] .dc-shell-entry { top: 7px; right: 148px; }
+@media (hover: hover) {
+  .dc-shell-entry:hover {
+    background: var(--dsw-alias-bg-layer-3, #1e232b);
+    color: var(--dsw-alias-label-primary, #e6e9ef);
+  }
+}
+.dc-shell-entry:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary, #4d6bfe); outline-offset: 1px; }
+`
+
+/** Attribute marking the workbench's own stylesheet element. */
+const ATTR = 'data-dsh-coder-workbench'
+
+/** Install the workbench stylesheet once per document. */
+export function installStyles(): void {
+  if (document.querySelector(`style[${ATTR}]`) !== null) return
+  const style = document.createElement('style')
+  style.setAttribute(ATTR, '')
+  style.textContent = CSS
+  document.head.append(style)
+}

@@ -1,0 +1,572 @@
+/**
+ * Tabbed Monaco editor over the Session workspace.
+ *
+ * One editor instance and one model per path keep switching cheap; a per-file
+ * watcher reports disk writes so an agent edit can be reviewed as a diff
+ * against the version this editor loaded.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { CoderRuntime } from '../services.ts'
+import { CoderError } from '../services.ts'
+import { baseName, dirtyTabsOf, languageOf, provideEditorBridge, tabsOf, useStore } from '../store.ts'
+import { createEditor, disposeModel, ensureModel, isModelFor, modelFor, modelPath, monaco } from './monaco.ts'
+import { Breadcrumbs } from './Breadcrumbs.tsx'
+import { ChangeReview, mergeHunk } from './ChangeReview.tsx'
+import { DiffOverlay } from './DiffOverlay.tsx'
+import { PreviewPane } from './PreviewPane.tsx'
+import { Icon } from '../ui/Icon.tsx'
+
+/** Props of the editor column. */
+export interface EditorAreaProps {
+  readonly runtime: CoderRuntime
+  readonly sessionId: string
+  readonly openTarget?: { readonly path: string, readonly nonce: number } | undefined
+  onError(message: string): void
+  onNotice(message: string): void
+  onFileChanged(path: string): void
+  onCursor(line: number, column: number): void
+  onActivePath(path: string | undefined): void
+}
+
+/** What this editor knows about one loaded file. */
+interface FileState {
+  version: string
+  saved: string
+}
+
+/**
+ * An agent write waiting for the user's decision: the disk text and the version
+ * it carries. The buffer keeps the pre-write text until the review resolves, so
+ * the change is visible where it will land instead of silently reloading.
+ */
+interface PendingWrite {
+  readonly disk: string
+  readonly version: string
+}
+
+/** Editor column component. */
+export function EditorArea({
+  runtime, sessionId, openTarget, onError, onNotice, onFileChanged, onCursor, onActivePath,
+}: EditorAreaProps) {
+  const store = tabsOf(sessionId)
+  const tabs = useStore(store)
+  // Buffer state is shared so the Open Editors section can render the same
+  // unsaved markers the tab strip shows.
+  const dirtyStore = dirtyTabsOf(sessionId)
+  const dirty = useStore(dirtyStore)
+  const [stale, setStale] = useState<Readonly<Record<string, string>>>({})
+  const [pendingWrites, setPendingWrites] = useState<Readonly<Record<string, PendingWrite>>>({})
+  const pendingRef = useRef(pendingWrites)
+  pendingRef.current = pendingWrites
+  const [diffPath, setDiffPath] = useState<string | undefined>(undefined)
+  const [loading, setLoading] = useState(false)
+  // Breadcrumbs own the view switches: rendered Markdown instead of source
+  // (the default for a Markdown file), and a per-file language override that
+  // does not touch the file on disk.
+  const [previewing, setPreviewing] = useState(false)
+  const [languages, setLanguages] = useState<Readonly<Record<string, string>>>({})
+  const [revision, setRevision] = useState(0)
+  const previewingRef = useRef(false)
+  previewingRef.current = previewing
+  const languagesRef = useRef(languages)
+  languagesRef.current = languages
+  const container = useRef<HTMLDivElement | null>(null)
+  const editor = useRef<ReturnType<typeof createEditor> | null>(null)
+  const files = useRef(new Map<string, FileState>())
+  const watchers = useRef(new Map<string, () => void>())
+  const activePath = tabs.active
+  // Callbacks stay out of the editor's lifetime: the instance is created once
+  // and never rebuilt just because an owner re-rendered (a rebuild would drop
+  // the attached model and leave the pane blank).
+  const callbacks = useRef({ onCursor, onError, onNotice, onFileChanged, onActivePath })
+  useEffect(() => { callbacks.current = { onCursor, onError, onNotice, onFileChanged, onActivePath } })
+
+  const activeRef = useRef(activePath)
+  activeRef.current = activePath
+
+  // The editor instance outlives re-renders, so the action it registers reads
+  // the current Session through a ref instead of a stale closure.
+  const env = useRef({ runtime, sessionId })
+  env.current = { runtime, sessionId }
+
+  useEffect(() => {
+    const element = container.current
+    if (element === null) return
+    const instance = createEditor(element)
+    editor.current = instance
+    // A remount inside the same Session keeps showing the tab that was active.
+    const path = activeRef.current
+    if (path !== undefined) {
+      const language = languagesRef.current[path] ?? languageOf(path)
+      instance.setModel(ensureModel(path, files.current.get(path)?.saved ?? '', language))
+    }
+    const cursor = instance.onDidChangeCursorPosition((event) => {
+      callbacks.current.onCursor(event.position.lineNumber, event.position.column)
+    })
+    const addToChat = instance.addAction({
+      id: 'dsh-coder.add-to-chat',
+      label: '添加到对话',
+      // Sits with Cut/Copy/Paste, and only shows while text is selected.
+      contextMenuGroupId: '9_cutcopypaste',
+      contextMenuOrder: 20,
+      precondition: 'editorHasSelection',
+      run: () => {
+        const model = instance.getModel()
+        const selection = instance.getSelection()
+        const path = modelPath(model)
+        if (model === null || selection === null || path === undefined) return
+        const text = model.getValueInRange(selection)
+        if (text.trim() === '') return
+        const fragment = {
+          path,
+          startLine: selection.startLineNumber,
+          endLine: selection.endLineNumber,
+          text,
+        }
+        const current = env.current
+        if (current.runtime.addToChat?.(current.sessionId, fragment) !== true) {
+          callbacks.current.onNotice('无法添加到对话：当前会话的输入框不可用')
+        }
+      },
+    })
+    return () => {
+      addToChat.dispose()
+      cursor.dispose()
+      instance.dispose()
+      editor.current = null
+    }
+  }, [])
+
+  useEffect(() => { onActivePath(activePath) }, [activePath, onActivePath])
+
+  useEffect(() => {
+    const instance = editor.current
+    if (instance === null) return
+    const override = activePath === undefined ? undefined : languagesRef.current[activePath]
+    const model = activePath === undefined
+      ? null
+      : ensureModel(activePath, files.current.get(activePath)?.saved ?? '', override ?? languageOf(activePath))
+    instance.setModel(model)
+    if (model !== null && override !== undefined) monaco.editor.setModelLanguage(model, override)
+    // Switching models is invisible to React, so the preview — which reads the
+    // live model — has to be told to re-run. Without this, going from one
+    // Markdown tab to another keeps painting the previous file's text.
+    setRevision(value => value + 1)
+    // Markdown opens rendered, like a document; the breadcrumbs toggle swaps
+    // the active tab back to its source. Any other file has no rendered view.
+    setPreviewing(activePath !== undefined && (override ?? languageOf(activePath)) === 'markdown')
+  }, [activePath])
+
+  const markDirty = useCallback((path: string) => {
+    // A pending review holds accepted hunks in the buffer on purpose: that is
+    // not an unsaved edit of the user's, it is a decision still in progress.
+    if (pendingRef.current[path] !== undefined) return
+    const state = files.current.get(path)
+    const model = editor.current?.getModel() ?? null
+    if (state === undefined) return
+    const changed = isModelFor(model, path) ? model.getValue() !== state.saved : false
+    dirtyStore.set((current) => {
+      const next = new Set(current)
+      if (changed) next.add(path)
+      else next.delete(path)
+      return next
+    })
+  }, [dirtyStore])
+
+  useEffect(() => {
+    const instance = editor.current
+    if (instance === null) return
+    const subscription = instance.onDidChangeModelContent(() => {
+      const path = modelPath(instance.getModel())
+      if (path !== undefined) markDirty(path)
+      // While the preview is open it follows the buffer as it is typed.
+      if (previewingRef.current) setRevision(value => value + 1)
+    })
+    return () => subscription.dispose()
+  }, [markDirty, activePath])
+
+  const watchFile = useCallback((path: string) => {
+    if (watchers.current.has(path)) return
+    const dispose = runtime.files.watch(sessionId, path, async () => {
+      const state = files.current.get(path)
+      if (state === undefined) return
+      try {
+        const disk = await runtime.files.read(sessionId, path)
+        if (disk.version === state.version) return
+        callbacks.current.onFileChanged(path)
+        const model = editor.current?.getModel() ?? null
+        // While a review is open the buffer may hold already-accepted hunks, so
+        // the difference from the saved text is the review's, not a user edit.
+        const reviewing = pendingRef.current[path] !== undefined
+        const localDirty = !reviewing && isModelFor(model, path) && model.getValue() !== state.saved
+        if (localDirty) {
+          // Local edits and an agent write collide: keep both and let the
+          // banner drive the manual compare instead of reviewing over them.
+          setStale(current => ({ ...current, [path]: disk.text }))
+          return
+        }
+        const buffer = isModelFor(model, path) ? model.getValue() : state.saved
+        if (buffer === disk.text) {
+          // The write landed on text the buffer already shows (a revert, or a
+          // version-only touch): nothing to review.
+          files.current.set(path, { version: disk.version, saved: disk.text })
+          setPendingWrites((current) => {
+            if (current[path] === undefined) return current
+            const next = { ...current }
+            delete next[path]
+            return next
+          })
+          setRevision(value => value + 1)
+          return
+        }
+        // Leave the buffer on the text the user last saw and open a review:
+        // the write is shown where it will land, with one decision per hunk.
+        setPendingWrites(current => ({ ...current, [path]: { disk: disk.text, version: disk.version } }))
+        callbacks.current.onNotice(`${baseName(path)} 有新的 Agent 修改，待确认`)
+      } catch (error) {
+        if (!(error instanceof CoderError)) console.error('[dsh-coder] reload failed:', error)
+      }
+    })
+    watchers.current.set(path, dispose)
+  }, [runtime, sessionId])
+
+  const open = useCallback(async (path: string, activate = true) => {
+    if (activate) {
+      store.set((current) => {
+        const paths = current.paths.includes(path) ? current.paths : [...current.paths, path]
+        return { paths, active: path }
+      })
+    }
+    if (files.current.has(path)) return
+    setLoading(true)
+    try {
+      const file = await runtime.files.read(sessionId, path)
+      files.current.set(path, { version: file.version, saved: file.text })
+      modelFor(path, file.text, languagesRef.current[path] ?? languageOf(path))
+      // A load writes the model outside the editor's change stream, so the
+      // rendered view has to be told the buffer it shows is now filled in.
+      setRevision(value => value + 1)
+      watchFile(path)
+    } catch (error) {
+      callbacks.current.onError(error instanceof CoderError ? error.message : String(error))
+      // An unreadable file leaves no tab behind, the way a failed editor input
+      // does in VS Code; keeping it would show an empty editor with no reason.
+      store.set((current) => {
+        const paths = current.paths.filter(candidate => candidate !== path)
+        return { paths, active: current.active === path ? paths.at(-1) : current.active }
+      })
+    } finally {
+      setLoading(false)
+    }
+  }, [runtime, sessionId, store, watchFile])
+
+  useEffect(() => {
+    if (openTarget !== undefined) void open(openTarget.path)
+    // The nonce is the request identity: re-opening the same path is a no-op.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openTarget?.nonce])
+
+  // Tabs are persisted but file contents are not, so a reload restores paths
+  // without models. Load them in the background and leave the active tab alone.
+  useEffect(() => {
+    for (const path of tabs.paths) {
+      if (!files.current.has(path)) void open(path, false)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const close = useCallback((path: string): void => {
+    const current = store.getSnapshot()
+    const paths = current.paths.filter(candidate => candidate !== path)
+    store.set({ paths, active: current.active === path ? paths.at(-1) : current.active })
+    watchers.current.get(path)?.()
+    watchers.current.delete(path)
+    files.current.delete(path)
+    disposeModel(path)
+    dirtyStore.set((dirtyPaths) => {
+      if (!dirtyPaths.has(path)) return dirtyPaths
+      const next = new Set(dirtyPaths)
+      next.delete(path)
+      return next
+    })
+    setStale((current) => {
+      const next = { ...current }
+      delete next[path]
+      return next
+    })
+    setPendingWrites((current) => {
+      if (current[path] === undefined) return current
+      const next = { ...current }
+      delete next[path]
+      return next
+    })
+  }, [store, dirtyStore])
+
+  // Open Editors drives the same open/close entry points the tab strip uses.
+  useEffect(() => provideEditorBridge(sessionId, {
+    open: (path) => { void open(path) },
+    close,
+    closeAll: () => {
+      for (const path of [...store.getSnapshot().paths]) close(path)
+    },
+  }), [sessionId, open, close, store])
+
+  const save = useCallback(async (path: string) => {
+    if (pendingRef.current[path] !== undefined) {
+      onNotice('请先接受或放弃待确认的 Agent 修改')
+      return
+    }
+    const state = files.current.get(path)
+    if (state === undefined) return
+    // The buffer is what gets saved: `modelFor` would rewrite an existing model
+    // from the last saved text and drop the edit right before writing it.
+    const model = ensureModel(path, state.saved, languageOf(path))
+    try {
+      const result = await runtime.files.write(sessionId, path, model.getValue(), state.version)
+      files.current.set(path, { version: result.version, saved: model.getValue() })
+      dirtyStore.set((current) => {
+        const next = new Set(current)
+        next.delete(path)
+        return next
+      })
+      setStale((current) => {
+        const next = { ...current }
+        delete next[path]
+        return next
+      })
+      onNotice(`已保存 ${baseName(path)}`)
+    } catch (error) {
+      onError(error instanceof CoderError ? error.message : String(error))
+    }
+  }, [runtime, sessionId, onNotice, onError])
+
+  // ───── Agent write review ─────
+
+  /** Drop one path's pending write; the buffer already reflects the decision. */
+  const clearPending = useCallback((path: string): void => {
+    setPendingWrites((current) => {
+      if (current[path] === undefined) return current
+      const next = { ...current }
+      delete next[path]
+      return next
+    })
+  }, [])
+
+  const clearDirty = useCallback((path: string): void => {
+    dirtyStore.set((current) => {
+      if (current.has(path)) {
+        const next = new Set(current)
+        next.delete(path)
+        return next
+      }
+      return current
+    })
+  }, [dirtyStore])
+
+  /** Take one hunk of the agent's write into the buffer. */
+  const acceptChange = useCallback((path: string, change: monaco.editor.ILineChange): void => {
+    const review = pendingRef.current[path]
+    const state = files.current.get(path)
+    if (review === undefined || state === undefined) return
+    const model = ensureModel(path, state.saved, languagesRef.current[path] ?? languageOf(path))
+    const merged = mergeHunk(model.getValue(), review.disk, change)
+    // `markDirty` stays quiet while a review is pending, so the setValue below
+    // does not paint a tab the user never edited.
+    model.setValue(merged)
+    if (merged === review.disk) {
+      files.current.set(path, { version: review.version, saved: review.disk })
+      clearPending(path)
+      clearDirty(path)
+      callbacks.current.onNotice(`已接受 ${baseName(path)} 的全部修改`)
+    }
+    setRevision(value => value + 1)
+  }, [clearDirty, clearPending])
+
+  /** Take the whole agent version at once. */
+  const acceptAll = useCallback((path: string): void => {
+    const review = pendingRef.current[path]
+    if (review === undefined) return
+    modelFor(path, review.disk, languagesRef.current[path] ?? languageOf(path))
+    files.current.set(path, { version: review.version, saved: review.disk })
+    clearPending(path)
+    clearDirty(path)
+    setRevision(value => value + 1)
+    callbacks.current.onNotice(`已接受 ${baseName(path)} 的全部修改`)
+  }, [clearDirty, clearPending])
+
+  /** Undo every hunk, including ones accepted earlier, and restore the file. */
+  const rejectAll = useCallback(async (path: string): Promise<void> => {
+    const review = pendingRef.current[path]
+    const state = files.current.get(path)
+    if (review === undefined || state === undefined) return
+    const model = ensureModel(path, state.saved, languagesRef.current[path] ?? languageOf(path))
+    if (model.getValue() !== state.saved) model.setValue(state.saved)
+    try {
+      const result = await runtime.files.write(sessionId, path, state.saved, review.version)
+      files.current.set(path, { version: result.version, saved: state.saved })
+      clearPending(path)
+      clearDirty(path)
+      setRevision(value => value + 1)
+      callbacks.current.onNotice(`已放弃 ${baseName(path)} 的 Agent 修改`)
+    } catch (error) {
+      callbacks.current.onError(error instanceof CoderError ? error.message : String(error))
+    }
+  }, [runtime, sessionId, clearDirty, clearPending])
+
+  /** Buffer text of one path, without touching its model. */
+  const bufferOf = (path: string): string => {
+    const model = editor.current?.getModel() ?? null
+    return isModelFor(model, path) ? model.getValue() : (files.current.get(path)?.saved ?? '')
+  }
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        if (activePath !== undefined) void save(activePath)
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [activePath, save])
+
+  const staleText = activePath === undefined ? undefined : stale[activePath]
+  const review = activePath === undefined ? undefined : pendingWrites[activePath]
+  const activeLanguage = activePath === undefined ? undefined : (languages[activePath] ?? languageOf(activePath))
+  // Read from the live model so the preview follows unsaved edits too; the
+  // revision state refreshes it on each keystroke and once a load fills the
+  // buffer, since neither always reaches the editor's change stream.
+  const previewSource = useMemo(() => {
+    if (!previewing || activePath === undefined) return ''
+    const model = editor.current?.getModel() ?? null
+    // During the render that follows a tab switch the editor still holds the
+    // previous tab's model; show the target's saved text rather than the wrong
+    // buffer, and let the bump in the switch effect paint the live text.
+    return isModelFor(model, activePath) ? model.getValue() : (files.current.get(activePath)?.saved ?? '')
+  }, [previewing, activePath, revision])
+
+  const changeLanguage = (language: string): void => {
+    if (activePath === undefined) return
+    const next = { ...languages, [activePath]: language }
+    languagesRef.current = next
+    setLanguages(next)
+    const model = editor.current?.getModel() ?? null
+    if (model !== null) monaco.editor.setModelLanguage(model, language)
+    // Only Markdown has a rendered view; retagging must not leave it covering
+    // the editor with no toggle left to dismiss it.
+    if (language !== 'markdown') setPreviewing(false)
+  }
+
+  return (
+    <div className="dc-editor-wrap">
+      <div className="dc-tabs" role="tablist" aria-label="打开的编辑器">
+        {tabs.paths.map(path => (
+          <div key={path} className="dc-tab" data-active={path === activePath} role="tab" aria-selected={path === activePath}>
+            <button
+              type="button"
+              className="dc-tab-name"
+              style={{ border: 0, background: 'transparent', color: 'inherit', font: 'inherit', cursor: 'pointer', maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis' }}
+              onClick={() => store.set(current => ({ ...current, active: path }))}
+              title={path}
+            >
+              {baseName(path)}
+            </button>
+            {pendingWrites[path] !== undefined && <span className="dc-tab-review" title="有 Agent 修改待确认" />}
+            {dirty.has(path) && <span className="dc-tab-dirty" aria-label="未保存" />}
+            <button type="button" className="dc-tab-close" aria-label={`关闭 ${baseName(path)}`} onClick={() => close(path)}>×</button>
+          </div>
+        ))}
+        <span className="dc-spacer" />
+        {activePath !== undefined && (
+          <button
+            type="button"
+            className="dc-iconbtn"
+            data-primary={dirty.has(activePath)}
+            onClick={() => void save(activePath)}
+            title="保存 (Cmd/Ctrl+S)"
+            aria-label="保存"
+          >
+            <Icon name="save" />
+          </button>
+        )}
+      </div>
+      {activePath !== undefined && activeLanguage !== undefined && (
+        <Breadcrumbs
+          runtime={runtime}
+          sessionId={sessionId}
+          path={activePath}
+          language={activeLanguage}
+          previewable={activeLanguage === 'markdown'}
+          previewing={previewing}
+          onOpen={(path) => { void open(path) }}
+          onTogglePreview={() => setPreviewing(value => !value)}
+          onLanguage={changeLanguage}
+          onError={onError}
+        />
+      )}
+      {staleText !== undefined && activePath !== undefined && (
+        <div className="dc-banner" role="status">
+          <span>{baseName(activePath)} 同时被外部修改，本地有未保存编辑。</span>
+          <span className="dc-spacer" />
+          <button type="button" className="dc-iconbtn" onClick={() => setDiffPath(activePath)}>
+            <Icon name="diff" />对比
+          </button>
+          <button
+            type="button"
+            className="dc-iconbtn"
+            onClick={() => {
+              const model = modelFor(activePath, '', languageOf(activePath))
+              model.setValue(staleText)
+              files.current.set(activePath, { version: '', saved: staleText })
+              setStale((current) => {
+                const next = { ...current }
+                delete next[activePath]
+                return next
+              })
+              dirtyStore.set((current) => {
+                const next = new Set(current)
+                next.delete(activePath)
+                return next
+              })
+              onNotice('已载入磁盘版本，保存前请复核')
+            }}
+          >
+            载入磁盘版本
+          </button>
+        </div>
+      )}
+      <div className="dc-editor-stack">
+        <div ref={container} className="dc-editor" />
+        {previewing && activePath !== undefined && review === undefined && (
+          <PreviewPane path={activePath} source={previewSource} onError={onError} />
+        )}
+        {activePath !== undefined && review !== undefined && (
+          <ChangeReview
+            path={activePath}
+            local={bufferOf(activePath)}
+            disk={review.disk}
+            onAccept={change => acceptChange(activePath, change)}
+            onAcceptAll={() => acceptAll(activePath)}
+            onRejectAll={() => void rejectAll(activePath)}
+          />
+        )}
+      </div>
+      {activePath === undefined && (
+        <div className="dc-empty">
+          <div className="dc-empty-title">{loading ? '正在载入…' : '没有打开的文件'}</div>
+          <div>在左侧资源管理器选择文件，或按 <span className="dc-kbd">Cmd/Ctrl+S</span> 保存当前编辑。</div>
+        </div>
+      )}
+      {diffPath !== undefined && (
+        <DiffOverlay
+          runtime={runtime}
+          sessionId={sessionId}
+          path={diffPath}
+          local={modelFor(diffPath, files.current.get(diffPath)?.saved ?? '', languageOf(diffPath)).getValue()}
+          onClose={() => setDiffPath(undefined)}
+          onError={onError}
+        />
+      )}
+    </div>
+  )
+}

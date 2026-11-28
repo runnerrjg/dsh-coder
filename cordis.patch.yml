@@ -1,0 +1,5 @@
+# dsh-coder inserts exactly one host row. Its client half is served by the
+# Web plugin table from the same package's `dsh.client` declaration.
+- insert:
+    - id: dsh-coder
+      name: dsh-coder
