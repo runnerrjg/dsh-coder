@@ -30,6 +30,8 @@ export interface BreadcrumbsProps {
   /** Whether the file can be previewed (Markdown today). */
   readonly previewable: boolean
   readonly previewing: boolean
+  /** The tab paints a picture, so the language of a text buffer does not apply. */
+  readonly image?: boolean
   onOpen(path: string): void
   onTogglePreview(): void
   onLanguage(language: string): void
@@ -54,7 +56,7 @@ function orderEntries(entries: readonly DirectoryEntry[]): readonly DirectoryEnt
  */
 export function Breadcrumbs(props: BreadcrumbsProps) {
   const {
-    runtime, sessionId, path, language, previewable, previewing, onOpen, onTogglePreview, onLanguage, onError,
+    runtime, sessionId, path, language, previewable, previewing, image = false, onOpen, onTogglePreview, onLanguage, onError,
   } = props
   const [menu, setMenu] = useState<CrumbMenu | null>(null)
   const [entries, setEntries] = useState<readonly DirectoryEntry[] | null>(null)
@@ -183,35 +185,37 @@ export function Breadcrumbs(props: BreadcrumbsProps) {
           <span>{previewing ? '源码' : '预览'}</span>
         </button>
       )}
-      <span className="dc-lang">
-        <button
-          type="button"
-          className="dc-iconbtn"
-          aria-haspopup="menu"
-          aria-expanded={languageOpen}
-          title="更改语言模式"
-          onClick={() => { setMenu(null); setLanguageOpen(value => !value) }}
-        >
-          {languageLabel(language)}
-        </button>
-        {languageOpen && (
-          <div className="dc-menu dc-lang-menu" role="menu" onMouseDown={event => event.stopPropagation()}>
-            {EDITOR_LANGUAGES.map(id => (
-              <button
-                key={id}
-                type="button"
-                role="menuitemradio"
-                aria-checked={id === language}
-                className="dc-menu-item"
-                onClick={() => { onLanguage(id); setLanguageOpen(false) }}
-              >
-                <span className="dc-menu-check">{id === language && <Icon name="check" size={11} />}</span>
-                {languageLabel(id)}
-              </button>
-            ))}
-          </div>
-        )}
-      </span>
+      {!image && (
+        <span className="dc-lang">
+          <button
+            type="button"
+            className="dc-iconbtn"
+            aria-haspopup="menu"
+            aria-expanded={languageOpen}
+            title="更改语言模式"
+            onClick={() => { setMenu(null); setLanguageOpen(value => !value) }}
+          >
+            {languageLabel(language)}
+          </button>
+          {languageOpen && (
+            <div className="dc-menu dc-lang-menu" role="menu" onMouseDown={event => event.stopPropagation()}>
+              {EDITOR_LANGUAGES.map(id => (
+                <button
+                  key={id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={id === language}
+                  className="dc-menu-item"
+                  onClick={() => { onLanguage(id); setLanguageOpen(false) }}
+                >
+                  <span className="dc-menu-check">{id === language && <Icon name="check" size={11} />}</span>
+                  {languageLabel(id)}
+                </button>
+              ))}
+            </div>
+          )}
+        </span>
+      )}
     </div>
   )
 }

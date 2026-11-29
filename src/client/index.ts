@@ -18,6 +18,7 @@ import { CoderWorkspace } from './panel/CoderWorkspace.tsx'
 import { ShellCodeEntry } from './panel/ShellCodeEntry.tsx'
 import type { ShellCodeEntryInjected } from './panel/ShellCodeEntry.tsx'
 import { fragmentLabel, fragmentQuote, fragmentRange } from './editor/fragment.ts'
+import { installTranscriptFileBridge, type ResourceNavigator } from './panel/transcriptLinks.ts'
 import { createServices } from './services.ts'
 import type { ChatFragment, CoderRemote, ConversationServiceLike, SessionsLike } from './types.ts'
 import { installStyles } from './ui/styles.ts'
@@ -110,6 +111,10 @@ export function apply(ctx: ClientContext): void {
     () => { ctx.layout.selectPanel(PANEL_ID) },
     () => { ctx.layout.toggleSidebar() },
     addToChat,
+    // Transcript file links navigate the right Sidebar, which this panel's
+    // layout does not mount; while the workbench shows they are re-aimed at its
+    // editor. Resolved lazily: the service mounts after this plugin applies.
+    () => { installTranscriptFileBridge(() => ctx.get('sidebarRight') as ResourceNavigator | undefined) },
   )
 
   // Declaration comes first: the panel's children table claims

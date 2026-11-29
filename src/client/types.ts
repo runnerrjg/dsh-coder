@@ -293,4 +293,10 @@ export interface CoderServices {
    * @returns whether the Host accepted the gesture.
    */
   reveal?(path: string): Promise<boolean>
+  /**
+   * Make transcript file links land in this workbench instead of the right
+   * Sidebar, which this panel's layout does not mount. Idempotent, and a no-op
+   * when the composition has no Sidebar service to observe.
+   */
+  installTranscriptFileBridge?(): void
 }

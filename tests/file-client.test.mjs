@@ -1,6 +1,7 @@
 /**
- * File client checks: `read` pages a large file and must reassemble it without
- * duplicating or dropping a line, which is the data path behind "open a file".
+ * File client checks: `read` returns the file's exact text and the version the
+ * plugin's write route checks, which is the data path behind "open a file".
+ * The client reaches that route over `fetch`; these tests stub it.
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -29,16 +30,23 @@ execFileSync(
 
 const { createFileClient } = await import(new URL('../.test-build-client/services.js', import.meta.url).href)
 
-/** A remote whose text file is served in fixed pages. */
-function pagedRemote(pages) {
+/** Answer the Host route with one envelope. */
+function stubHost(value, status = 200) {
+  globalThis.fetch = async () => ({ ok: status < 400, status, json: async () => value })
+}
+
+// A read whose last line ends with a newline: the editor must see (and later
+// write back) that byte, which the Remote's line pages do not carry.
+stubHost({
+  ok: true,
+  value: { path: 'notes.txt', absolutePath: '/repo/notes.txt', text: 'a\nb\n', version: 'host-v1' },
+})
+
+/** A remote that only has to satisfy the members the client touches. */
+function remote() {
   return {
     workspaceFiles: {
-      async read(_session, path, range = {}) {
-        const offset = range.offset ?? 1
-        const page = pages.find(candidate => candidate.offset === offset)
-        if (page === undefined) throw new Error(`unexpected offset ${offset}`)
-        return { ok: true, value: { absolutePath: `/repo/${path}`, version: 'v1', ...page } }
-      },
+      async read() { throw new Error('reads go through the Host route') },
       async list() { throw new Error('not used') },
       async *changes() {},
     },
@@ -47,41 +55,60 @@ function pagedRemote(pages) {
   }
 }
 
-test('read reassembles every page of a large file', async () => {
-  const client = createFileClient(pagedRemote([
-    { offset: 1, lines: 2, text: 'a\nb', eof: false },
-    { offset: 3, lines: 2, text: 'c\nd', eof: false },
-    { offset: 5, lines: 1, text: 'e', eof: true },
-  ]))
-  const file = await client.read('s1', 'notes.txt')
-  assert.equal(file.text, 'a\nb\nc\nd\ne')
-  assert.equal(file.version, 'v1')
+test('read keeps the exact text and the version the write route checks', async () => {
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, '/dsh-coder/api')
+    assert.deepEqual(JSON.parse(init.body), { op: 'read', sessionId: 's1', path: 'notes.txt' })
+    return {
+      ok: true,
+      json: async () => ({
+        ok: true,
+        value: { absolutePath: '/repo/notes.txt', text: 'a\nb\n', version: 'host-v1' },
+      }),
+    }
+  }
+  const file = await createFileClient(remote()).read('s1', 'notes.txt')
+  assert.equal(file.text, 'a\nb\n', 'the trailing newline survives the read')
+  assert.equal(file.path, '/repo/notes.txt')
+  assert.equal(file.version, 'host-v1', 'the version is the one the write route checks')
 })
 
-test('read keeps empty pages from looping forever', async () => {
-  const client = createFileClient(pagedRemote([
-    { offset: 1, lines: 1, text: 'only', eof: false },
-    { offset: 2, lines: 0, text: '', eof: false },
-  ]))
-  const file = await client.read('s1', 'notes.txt')
-  assert.equal(file.text, 'only\n')
+test('a refused read surfaces as a CoderError', async () => {
+  stubHost({ ok: false, code: 'not-found', message: 'notes.txt does not exist' }, 404)
+  await assert.rejects(() => createFileClient(remote()).read('s1', 'notes.txt'), /does not exist/)
+})
+
+test('media turns the hosted base64 bytes into a data URL', async () => {
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, '/dsh-coder/api')
+    assert.deepEqual(JSON.parse(init.body), { op: 'media', sessionId: 's1', path: 'icon.svg' })
+    return {
+      ok: true,
+      json: async () => ({
+        ok: true,
+        value: { mime: 'image/svg+xml', base64: 'PHN2Zy8+', bytes: 7 },
+      }),
+    }
+  }
+  const image = await createFileClient(remote()).media('s1', 'icon.svg')
+  assert.equal(image.mime, 'image/svg+xml')
+  assert.equal(image.dataUrl, 'data:image/svg+xml;base64,PHN2Zy8+', 'the img src is a data URL')
+  assert.equal(image.bytes, 7)
+})
+
+test('a refused media read surfaces as a CoderError', async () => {
+  stubHost({ ok: false, code: 'not-media', message: 'notes.txt is not an image the preview can render' }, 422)
+  await assert.rejects(() => createFileClient(remote()).media('s1', 'notes.txt'), /not an image/)
 })
 
 test('list reports the host entries untouched', async () => {
-  const remote = pagedRemote([])
-  remote.workspaceFiles.list = async (_session, path) => ({
+  const files = remote()
+  files.workspaceFiles.list = async (_session, path) => ({
     ok: true,
     value: { path, entries: [{ name: 'src', type: 'directory' }], truncated: false },
   })
-  const client = createFileClient(remote)
-  const listing = await client.list('s1', '.')
+  const listing = await createFileClient(files).list('s1', '.')
   assert.deepEqual(listing.entries, [{ name: 'src', type: 'directory' }])
-})
-
-test('a failed page surfaces as a CoderError', async () => {
-  const remote = pagedRemote([{ offset: 1, lines: 1, text: 'a', eof: false }])
-  const client = createFileClient(remote)
-  await assert.rejects(() => client.read('s1', 'notes.txt'), /unexpected offset/)
 })
 
 rmSync(out, { recursive: true, force: true })

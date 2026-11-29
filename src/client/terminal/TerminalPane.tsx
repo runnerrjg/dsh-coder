@@ -1,13 +1,25 @@
 /**
  * Bottom dock: xterm views over the shipping `remote.terminal` attachment
  * protocol (screen snapshot, ordered output, sequenced input commands).
+ *
+ * The dock mirrors the terminal view of the host editor: a strip of terminal
+ * tabs, a terminal picker, and new/split/kill/collapse actions. Every tab owns
+ * its own emulator and container element, so opening a second tab or splitting
+ * the dock never re-opens an emulator into a fresh element.
+ *
+ * The emulators, their attachment streams and the tab snapshot live in the
+ * Session's `dock` (see `dock.ts`), not in this component: leaving code mode
+ * unmounts the workbench, and a shell must outlive that. This module therefore
+ * only renders the dock and moves each emulator's element into the visible pane.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import type { CoderRuntime } from '../services.ts'
-import type { TerminalFrame, TerminalHandle } from '../types.ts'
+import { useStore } from '../store.ts'
+import type { TerminalFrame } from '../types.ts'
+import { dockOf, type TerminalTab } from './dock.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { resolveColor, resolveFontFamily, resolveFontSize } from '../ui/tokens.ts'
 
@@ -31,19 +43,6 @@ function terminalAppearance(): {
     fontFamily: resolveFontFamily('--dsh-font-family-terminal', 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'),
     fontSize: resolveFontSize('--dsh-terminal-font-size', 13),
   }
-}
-
-/** One live terminal tab. */
-interface TerminalTab {
-  readonly key: string
-  readonly remoteId: string
-  readonly term: Terminal
-  readonly fit: FitAddon
-  handle?: TerminalHandle
-  sequence: number
-  disposed: boolean
-  /** Folder to `cd` into once the shell announces itself with its snapshot. */
-  pendingCwd?: string
 }
 
 /** Props of the terminal dock. */
@@ -74,13 +73,35 @@ async function unwrap<T>(result: Promise<{ ok: boolean, value?: T, error?: { mes
 
 /** Terminal dock component. */
 export function TerminalPane({ runtime, sessionId, height, cwd, onError, onClose }: TerminalPaneProps) {
-  const [tabs, setTabs] = useState<readonly { key: string, title: string }[]>([])
-  const [active, setActive] = useState<string | undefined>(undefined)
-  const live = useRef(new Map<string, TerminalTab>())
-  const host = useRef<HTMLDivElement | null>(null)
-  const mounted = useRef(true)
+  // The dock, its emulators and its tab order outlive this component: leaving
+  // code mode unmounts the workbench, and a shell must not die with it.
+  const dock = dockOf(sessionId)
+  const { tabs, active, split } = useStore(dock.store)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const live = dock.live
+  const mainHost = useRef<HTMLDivElement | null>(null)
+  const splitHost = useRef<HTMLDivElement | null>(null)
+  const panes = useRef<HTMLDivElement | null>(null)
+  const tools = useRef<HTMLSpanElement | null>(null)
 
-  const attachTab = useCallback(async (dir?: string) => {
+  /** Focus one terminal once its container is laid out. */
+  const focusTerm = useCallback((key: string) => {
+    requestAnimationFrame(() => {
+      const tab = live.get(key)
+      if (tab !== undefined && !tab.disposed && tab.opened && tab.host.isConnected) tab.term.focus()
+    })
+  }, [live])
+
+  /** Drop a tab locally, without telling the Host about it. */
+  const forgetTab = useCallback((tab: TerminalTab) => {
+    if (tab.disposed) return
+    tab.disposed = true
+    void tab.handle?.dispose()
+    tab.term.dispose()
+    dock.forget(tab.key)
+  }, [dock])
+
+  const attachTab = useCallback(async (dir?: string, asSplit = false) => {
     const id = `coder-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
     const appearance = terminalAppearance()
     const term = new Terminal({
@@ -93,10 +114,13 @@ export function TerminalPane({ runtime, sessionId, height, cwd, onError, onClose
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
-    const tab: TerminalTab = { key: id, remoteId: id, term, fit, sequence: 0, disposed: false, pendingCwd: dir }
-    live.current.set(id, tab)
-    setTabs(current => [...current, { key: id, title: `终端 ${current.length + 1}` }])
-    setActive(id)
+    const host = document.createElement('div')
+    host.className = 'dc-term-xterm'
+    dock.counter += 1
+    const title = `终端 ${dock.counter}`
+    const tab: TerminalTab = { key: id, remoteId: id, term, fit, host, opened: false, title, sequence: 0, disposed: false, pendingCwd: dir }
+    dock.add(tab, asSplit)
+    setMenuOpen(false)
 
     try {
       const environment = await unwrap(runtime.remote.terminal.environment(sessionId))
@@ -105,7 +129,12 @@ export function TerminalPane({ runtime, sessionId, height, cwd, onError, onClose
         cols: Math.min(environment.maxCols, 100),
         rows: Math.min(environment.maxRows, 26),
       }))
-      if (tab.disposed) return
+      if (tab.disposed) {
+        // The tab was closed while the shell was starting; do not leak it on
+        // the Host side.
+        void runtime.remote.terminal.close(sessionId, created.id).catch(() => undefined)
+        return
+      }
       const handle = runtime.remote.terminal.attach(sessionId, created.id)
       tab.handle = handle
       term.onData((data) => {
@@ -129,52 +158,143 @@ export function TerminalPane({ runtime, sessionId, height, cwd, onError, onClose
               tab.sequence += 1
               handle.send({ type: 'write', sequence: tab.sequence, data: `cd ${quoteDir(folder)}\r` })
             }
+            if (frame.type === 'snapshot' || frame.type === 'state') {
+              const title = frame.info.title
+              if (title !== '') dock.retitle(tab.key, title)
+            }
           }
         } catch (error) {
           if (!tab.disposed) onError(error instanceof Error ? error.message : String(error))
         }
       })()
+      // The container may have been laid out before the shell existed; size it
+      // now that there is something to fit, which also pushes the first resize.
+      requestAnimationFrame(() => {
+        if (!tab.disposed && tab.host.isConnected) tab.fit.fit()
+      })
+      focusTerm(id)
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error))
+      // A terminal that never started must not leave an empty tab behind.
+      forgetTab(tab)
+      void runtime.remote.terminal.close(sessionId, id).catch(() => undefined)
     }
-  }, [runtime, sessionId, onError])
+  }, [focusTerm, forgetTab, onError, runtime, sessionId])
 
   const closeTab = useCallback((key: string) => {
-    const tab = live.current.get(key)
+    const tab = live.get(key)
     if (tab !== undefined) {
       tab.disposed = true
       void tab.handle?.dispose()
       void runtime.remote.terminal.close(sessionId, tab.remoteId).catch(() => undefined)
       tab.term.dispose()
-      live.current.delete(key)
     }
-    setTabs((current) => {
-      const next = current.filter(candidate => candidate.key !== key)
-      setActive(next.at(-1)?.key)
-      return next
+    dock.forget(key)
+  }, [dock, live, runtime, sessionId])
+
+  /** Show one tab in the left pane, swapping it with the split pane if needed. */
+  const selectTab = useCallback((key: string) => {
+    setMenuOpen(false)
+    if (split === key) {
+      // Picking the split tab promotes it and gives the right pane back to the
+      // terminal that was on the left.
+      dock.setSplit(active)
+      dock.activate(key)
+    } else {
+      dock.activate(key)
+    }
+    focusTerm(key)
+  }, [active, dock, focusTerm, split])
+
+  /** Mount one tab's container into a pane and refit it to that pane. */
+  const mount = useCallback((key: string | undefined, container: HTMLDivElement | null) => {
+    if (container === null) return
+    const tab = key === undefined ? undefined : live.get(key)
+    if (tab === undefined) {
+      container.replaceChildren()
+      return
+    }
+    // Moving the container around is cheaper and safer than re-opening the
+    // emulator, but there is nothing to move when it is already in place.
+    if (tab.host.parentElement !== container) {
+      container.replaceChildren()
+      container.appendChild(tab.host)
+    }
+    // The emulator is rendered once, into its own container; it is only moved
+    // between panes afterwards. Opening it here means it is measured while it
+    // is attached, so the first fit already has real pixels to work with.
+    const reopened = tab.opened
+    if (!tab.opened) {
+      tab.opened = true
+      tab.term.open(tab.host)
+    }
+    // The pane is laid out on the next frame; fit then, and only once the
+    // emulator is actually in the document.
+    requestAnimationFrame(() => {
+      if (tab.disposed || !tab.host.isConnected) return
+      // A dock that came back from another panel moved its element out of the
+      // document and back in: the buffer survived, the painted rows did not.
+      if (reopened) tab.term.refresh(0, Math.max(0, tab.term.rows - 1))
+      tab.fit.fit()
     })
-  }, [runtime, sessionId])
+  }, [live])
 
   useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-      for (const tab of live.current.values()) {
-        tab.disposed = true
-        void tab.handle?.dispose()
-        tab.term.dispose()
-      }
-      live.current.clear()
+    mount(active, mainHost.current)
+    mount(split, splitHost.current)
+  }, [active, split, tabs.length, mount])
+
+  // Keep `active` pointing at a live tab: closing one promotes its neighbour.
+  useEffect(() => {
+    if (active !== undefined && tabs.some(tab => tab.key === active)) return
+    const next = tabs.at(-1)?.key
+    if (next !== active) dock.activate(next)
+  }, [tabs, active, dock])
+
+  // A tab can be only one pane at a time.
+  useEffect(() => {
+    if (split !== undefined && (split === active || !tabs.some(tab => tab.key === split))) dock.setSplit(undefined)
+  }, [split, active, tabs, dock])
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const onPointerDown = (event: PointerEvent): void => {
+      const element = tools.current
+      if (element !== null && event.target instanceof Node && element.contains(event.target)) return
+      setMenuOpen(false)
     }
-  }, [])
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setMenuOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [menuOpen])
 
-  // One terminal is created for the first open; later tabs are user-driven.
-  const started = useRef(false)
+  // Unmounting only detaches the DOM: the shells stay attached so coming back
+  // from the Agent finds the same terminals, with their scrollback, instead of
+  // a fresh one. Teardown happens in `disposeDock`, not here.
   useEffect(() => {
-    if (started.current) return
-    started.current = true
+    const closeShell = (remoteId: string): void => {
+      void runtime.remote.terminal.close(sessionId, remoteId).catch(() => undefined)
+    }
+    dock.closeShell = closeShell
+    return () => {
+      if (dock.closeShell === closeShell) dock.closeShell = undefined
+    }
+  }, [dock, runtime, sessionId])
+
+  // One terminal is created for the first open of this Session; later tabs are
+  // user-driven. The flag lives in the dock, so a panel switch does not add a
+  // second shell on the next visit, while a different Session still gets one.
+  useEffect(() => {
+    if (dock.started) return
+    dock.started = true
     void attachTab(cwd?.dir)
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [dock]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // A request made while the dock is already open adds one more tab at that
   // folder; the nonce keeps repeated requests for the same folder distinct.
@@ -190,60 +310,151 @@ export function TerminalPane({ runtime, sessionId, height, cwd, onError, onClose
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
     const observer = new MutationObserver(() => {
       const next = terminalAppearance()
-      for (const tab of live.current.values()) {
+      for (const tab of live.values()) {
         tab.term.options.theme = next.theme
         tab.term.options.fontFamily = next.fontFamily
         tab.term.options.fontSize = next.fontSize
-        // Only the visible tab is attached to the DOM; the others re-fit when
-        // they are opened again.
-        if (tab.term.element !== undefined) tab.fit.fit()
+        // Only mounted tabs have an element to measure; the others fit when
+        // they are shown again.
+        if (tab.host.isConnected) tab.fit.fit()
       }
     })
     observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'style'] })
     return () => { observer.disconnect() }
   }, [])
 
+  // The dock is resizable and the panes split, so refit whatever is on screen.
   useEffect(() => {
-    if (active === undefined || host.current === null) return
-    const tab = live.current.get(active)
-    if (tab === undefined) return
-    host.current.replaceChildren()
-    tab.term.open(host.current)
-    tab.fit.fit()
-  }, [active, tabs.length])
+    const element = panes.current
+    if (element === null || typeof ResizeObserver === 'undefined') return
+    let frame = 0
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        for (const tab of live.values()) {
+          if (!tab.disposed && tab.host.isConnected) tab.fit.fit()
+        }
+      })
+    })
+    observer.observe(element)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
+  }, [])
 
   return (
     <section className="dc-terminal" style={{ height }} aria-label="终端">
       <div className="dc-terminal-head">
-        {tabs.map(tab => (
+        <div className="dc-terminal-tabs" role="tablist" aria-label="终端">
+          {tabs.map(tab => (
+            <div
+              key={tab.key}
+              role="tab"
+              tabIndex={0}
+              aria-selected={tab.key === active}
+              className="dc-terminal-tab"
+              data-active={tab.key === active}
+              title={tab.title}
+              onClick={() => selectTab(tab.key)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' && event.key !== ' ') return
+                event.preventDefault()
+                selectTab(tab.key)
+              }}
+            >
+              <Icon name="terminal" size={11} />
+              <span className="dc-terminal-tab-label">{tab.title}</span>
+              <button
+                type="button"
+                className="dc-terminal-tab-close"
+                title="关闭终端"
+                aria-label={`关闭 ${tab.title}`}
+                onClick={(event) => { event.stopPropagation(); closeTab(tab.key) }}
+              >
+                <Icon name="close" size={10} />
+              </button>
+            </div>
+          ))}
+        </div>
+        <span className="dc-term-tools" ref={tools}>
           <button
-            key={tab.key}
             type="button"
             className="dc-iconbtn"
-            data-active={tab.key === active}
-            onClick={() => setActive(tab.key)}
+            title="新建终端"
+            aria-label="新建终端"
+            onClick={() => void attachTab()}
           >
-            {tab.title}
+            <Icon name="plus" size={13} />
           </button>
-        ))}
-        <span className="dc-spacer" />
-        <button type="button" className="dc-iconbtn" onClick={() => void attachTab()} title="新建终端" aria-label="新建终端">
-          <Icon name="plus" />
-        </button>
-        <button
-          type="button"
-          className="dc-iconbtn"
-          onClick={() => { if (active !== undefined) closeTab(active) }}
-          title="关闭终端"
-          aria-label="关闭终端"
-        >
-          <Icon name="trash" />
-        </button>
+          <button
+            type="button"
+            className="dc-iconbtn"
+            title="选择终端"
+            aria-label="选择终端"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            data-active={menuOpen}
+            onClick={() => setMenuOpen(value => !value)}
+          >
+            <Icon name="chevron" size={13} />
+          </button>
+          <button
+            type="button"
+            className="dc-iconbtn"
+            title={split === undefined ? '拆分终端' : '取消拆分'}
+            aria-label={split === undefined ? '拆分终端' : '取消拆分'}
+            onClick={() => {
+              if (split === undefined) void attachTab(undefined, true)
+              else closeTab(split)
+            }}
+          >
+            <Icon name="split" size={13} />
+          </button>
+          <button
+            type="button"
+            className="dc-iconbtn"
+            title="终止终端"
+            aria-label="终止终端"
+            onClick={() => { if (active !== undefined) closeTab(active) }}
+          >
+            <Icon name="trash" size={13} />
+          </button>
+          {menuOpen && (
+            <div className="dc-menu dc-term-menu" role="menu">
+              {tabs.length === 0 && <span className="dc-term-menu-empty">没有打开的终端</span>}
+              {tabs.map(tab => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={tab.key === active}
+                  className="dc-menu-item"
+                  onClick={() => selectTab(tab.key)}
+                >
+                  <span className="dc-menu-check">{tab.key === active && <Icon name="check" size={11} />}</span>
+                  <span className="dc-term-menu-label">{tab.title}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </span>
         <button type="button" className="dc-iconbtn" onClick={onClose} title="收起终端" aria-label="收起终端">
-          <Icon name="chevron" />
+          <Icon name="chevron" size={13} />
         </button>
       </div>
-      <div className="dc-terminal-body" ref={host} />
+      <div className="dc-terminal-body" ref={panes}>
+        <div className="dc-terminal-pane" ref={mainHost} />
+        {split !== undefined && <div className="dc-terminal-pane" ref={splitHost} />}
+        {tabs.length === 0 && (
+          <div className="dc-terminal-empty">
+            <span>没有打开的终端</span>
+            <button type="button" className="dc-iconbtn" data-primary="true" onClick={() => void attachTab()}>
+              新建终端
+            </button>
+          </div>
+        )}
+      </div>
     </section>
   )
 }

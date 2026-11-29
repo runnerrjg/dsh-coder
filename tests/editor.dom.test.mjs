@@ -64,7 +64,7 @@ after(() => rmSync(out, { recursive: true, force: true }))
 
 /** Mount the editor column over a stub runtime and return its drivers. */
 function harness(sessionId, contents, options = {}) {
-  const calls = { read: [], write: [], list: [], notice: [], chat: [] }
+  const calls = { read: [], write: [], list: [], media: [], notice: [], chat: [] }
   // Watchers stay inert until a test fires one, the way the Host pushes a
   // write that landed outside the editor.
   const watchers = new Map()
@@ -86,6 +86,11 @@ function harness(sessionId, contents, options = {}) {
       write: async (_session, path, text, version) => {
         calls.write.push([path, text, version])
         return { version: 'v2' }
+      },
+      media: async (_session, path) => {
+        calls.media.push(path)
+        const text = contents[path] ?? ''
+        return { mime: 'image/svg+xml', dataUrl: `data:image/svg+xml;base64,${Buffer.from(text).toString('base64')}`, bytes: text.length }
       },
       list: async (_session, path) => {
         calls.list.push(path)
@@ -335,6 +340,43 @@ test('switching between two Markdown tabs repaints the preview with the new file
   await h.unmount()
 })
 
+test('an image tab paints the picture instead of its source text', async () => {
+  const contents = { 'dsh-chat/icon.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>\n', 'src/a.ts': 'const a = 1\n' }
+  const h = harness('ed-image', contents)
+  await h.render({ path: 'dsh-chat/icon.svg', nonce: 1 })
+  const editor = instances.at(-1)
+
+  assert.deepEqual(h.calls.media, ['dsh-chat/icon.svg'], 'the tab asks for the bytes, not the text')
+  assert.deepEqual(h.calls.read, [], 'an image never goes through the text read')
+  assert.equal(editor.getModel(), null, 'a picture owns no Monaco model')
+  const image = h.container.querySelector('.dc-image img')
+  assert.ok(image, 'the column shows the image')
+  assert.match(image.getAttribute('src'), /^data:image\/svg\+xml;base64,/, 'the img points at the hosted bytes')
+  assert.equal(image.getAttribute('alt'), 'icon.svg')
+  assert.equal(h.container.querySelector('.dc-preview-body'), null, 'no rendered Markdown covers the picture')
+  assert.equal(h.container.querySelector('.dc-lang'), null, 'a picture has no language mode')
+  assert.equal(
+    [...h.container.querySelectorAll('.dc-iconbtn')].some(node => node.getAttribute('aria-label') === '保存'),
+    false,
+    'a picture has nothing to save',
+  )
+
+  // Switching away detaches the picture and brings back the text buffer; the
+  // way round does not re-read the file, so it paints from what it already has.
+  await h.render({ path: 'src/a.ts', nonce: 2 })
+  assert.equal(editor.getModel()?.getValue(), 'const a = 1\n', 'a text tab keeps its model')
+  assert.equal(h.container.querySelector('.dc-image'), null, 'the picture leaves with its tab')
+  await h.click(h.tabNames()[0])
+  assert.ok(h.container.querySelector('.dc-image img'), 'returning to the tab paints it again')
+  assert.equal(editor.getModel(), null, 'the text model is detached again')
+  assert.deepEqual(h.calls.media, ['dsh-chat/icon.svg'], 'revisiting a tab reuses the loaded image')
+
+  // Ctrl/Cmd+S on an image must not replace the file with an empty buffer.
+  await h.keydown('s', { ctrlKey: true })
+  assert.deepEqual(h.calls.write, [], 'saving a picture writes nothing')
+  await h.unmount()
+})
+
 test('a composer that cannot take fragments reports it instead of dropping the text', async () => {
   const contents = { 'src/host.ts': 'export const host = true\n' }
   const h = harness('ed-chat-off', contents, { chat: false })
@@ -387,15 +429,39 @@ test('an agent write opens an inline review that can take one hunk', async () =>
   assert.equal(h.container.querySelector('.dc-review-count')?.textContent, '1 处修改待确认')
   assert.ok(h.container.querySelector('.dc-tab-review'), 'the tab marks the pending review')
 
-  const zone = h.container.querySelector('.dc-review-zone')
-  assert.ok(zone, 'every hunk carries its own accept action')
-  await h.click(zone)
+  const keep = h.container.querySelector('.dc-review-action[data-kind="keep"]')
+  assert.ok(keep, 'a hover-revealed Keep action decides the hunk')
+  await h.click(keep)
 
   assert.equal(editor.getModel().getValue(), 'line 1\nline 2 changed\nline 3\n', 'accepting the hunk merges the write')
   assert.equal(h.container.querySelector('.dc-review'), null, 'the review closes after the last hunk')
   assert.equal(h.container.querySelector('.dc-tab-review'), null)
   assert.equal(h.container.querySelector('.dc-tab-dirty'), null, 'a review decision never reads as an unsaved edit')
   assert.deepEqual(h.calls.write, [], 'accepting needs no write: the host already saved the file')
+  await h.unmount()
+})
+
+test('undoing a hunk writes the buffer back over the agent write', async () => {
+  const contents = { 'src/app.ts': 'line 1\nline 2\nline 3\n' }
+  const h = harness('ed-review-undo', contents)
+  await h.render({ path: 'src/app.ts', nonce: 1 })
+  const editor = instances.at(-1)
+
+  await h.writeExternally('src/app.ts', 'line 1\nline 2 changed\nline 3\n')
+  assert.equal(h.container.querySelector('.dc-review-count')?.textContent, '1 处修改待确认')
+
+  const undo = h.container.querySelector('.dc-review-action[data-kind="undo"]')
+  assert.ok(undo, 'a hover-revealed Undo action decides the hunk')
+  await h.click(undo)
+
+  assert.equal(editor.getModel().getValue(), 'line 1\nline 2\nline 3\n', 'undo keeps the buffer text')
+  assert.equal(h.container.querySelector('.dc-review'), null, 'the review closes after the last hunk')
+  assert.equal(h.container.querySelector('.dc-tab-review'), null)
+  assert.deepEqual(
+    h.calls.write.at(-1),
+    ['src/app.ts', 'line 1\nline 2\nline 3\n', 'v2'],
+    'the write carries the version of the agent text it replaces',
+  )
   await h.unmount()
 })
 

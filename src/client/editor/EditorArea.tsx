@@ -11,9 +11,10 @@ import { CoderError } from '../services.ts'
 import { baseName, dirtyTabsOf, languageOf, provideEditorBridge, tabsOf, useStore } from '../store.ts'
 import { createEditor, disposeModel, ensureModel, isModelFor, modelFor, modelPath, monaco } from './monaco.ts'
 import { Breadcrumbs } from './Breadcrumbs.tsx'
-import { ChangeReview, mergeHunk } from './ChangeReview.tsx'
+import { ChangeReview } from './ChangeReview.tsx'
 import { DiffOverlay } from './DiffOverlay.tsx'
 import { PreviewPane } from './PreviewPane.tsx'
+import { isImagePath } from './media.ts'
 import { Icon } from '../ui/Icon.tsx'
 
 /** Props of the editor column. */
@@ -70,6 +71,12 @@ export function EditorArea({
   previewingRef.current = previewing
   const languagesRef = useRef(languages)
   languagesRef.current = languages
+  // Image tabs paint a picture instead of holding a Monaco model: an SVG read
+  // as text would show its markup, which is not what clicking an image means.
+  // The ref is the loaded set the open path checks; the state drives the paint.
+  const [images, setImages] = useState<Readonly<Record<string, string>>>({})
+  const imagesRef = useRef<Readonly<Record<string, string>>>({})
+  imagesRef.current = images
   const container = useRef<HTMLDivElement | null>(null)
   const editor = useRef<ReturnType<typeof createEditor> | null>(null)
   const files = useRef(new Map<string, FileState>())
@@ -143,7 +150,9 @@ export function EditorArea({
     const instance = editor.current
     if (instance === null) return
     const override = activePath === undefined ? undefined : languagesRef.current[activePath]
-    const model = activePath === undefined
+    // An image tab owns no model: detaching leaves the column to the picture
+    // instead of painting whatever text buffer was open before it.
+    const model = activePath === undefined || isImagePath(activePath)
       ? null
       : ensureModel(activePath, files.current.get(activePath)?.saved ?? '', override ?? languageOf(activePath))
     instance.setModel(model)
@@ -154,7 +163,9 @@ export function EditorArea({
     setRevision(value => value + 1)
     // Markdown opens rendered, like a document; the breadcrumbs toggle swaps
     // the active tab back to its source. Any other file has no rendered view.
-    setPreviewing(activePath !== undefined && (override ?? languageOf(activePath)) === 'markdown')
+    setPreviewing(activePath !== undefined
+      && !isImagePath(activePath)
+      && (override ?? languageOf(activePath)) === 'markdown')
   }, [activePath])
 
   const markDirty = useCallback((path: string) => {
@@ -238,8 +249,16 @@ export function EditorArea({
       })
     }
     if (files.current.has(path)) return
+    if (isImagePath(path) && imagesRef.current[path] !== undefined) return
     setLoading(true)
     try {
+      // An image never becomes text: no model, no watcher, and no write path,
+      // so a picture cannot be saved back as the empty buffer it has none of.
+      if (isImagePath(path)) {
+        const image = await runtime.files.media(sessionId, path)
+        setImages(current => ({ ...current, [path]: image.dataUrl }))
+        return
+      }
       const file = await runtime.files.read(sessionId, path)
       files.current.set(path, { version: file.version, saved: file.text })
       modelFor(path, file.text, languagesRef.current[path] ?? languageOf(path))
@@ -283,6 +302,12 @@ export function EditorArea({
     watchers.current.delete(path)
     files.current.delete(path)
     disposeModel(path)
+    setImages((current) => {
+      if (current[path] === undefined) return current
+      const next = { ...current }
+      delete next[path]
+      return next
+    })
     dirtyStore.set((dirtyPaths) => {
       if (!dirtyPaths.has(path)) return dirtyPaths
       const next = new Set(dirtyPaths)
@@ -312,6 +337,9 @@ export function EditorArea({
   }), [sessionId, open, close, store])
 
   const save = useCallback(async (path: string) => {
+    // A picture has no buffer to write: saving it would replace the image with
+    // empty text, so the shortcut and the save button both stop here.
+    if (isImagePath(path)) return
     if (pendingRef.current[path] !== undefined) {
       onNotice('请先接受或放弃待确认的 Agent 修改')
       return
@@ -363,55 +391,52 @@ export function EditorArea({
     })
   }, [dirtyStore])
 
-  /** Take one hunk of the agent's write into the buffer. */
-  const acceptChange = useCallback((path: string, change: monaco.editor.ILineChange): void => {
+  /**
+   * Write back the text the review's decisions produced.
+   *
+   * A review that ends on the agent's text needs no write at all: the Host
+   * already saved it, and adopting its version keeps a later save from
+   * conflicting. Anything else — some hunks undone, or every one of them — is
+   * written from the buffer's baseline so disk and editor agree again.
+   */
+  const settleReview = useCallback(async (path: string, text: string): Promise<void> => {
     const review = pendingRef.current[path]
     const state = files.current.get(path)
     if (review === undefined || state === undefined) return
-    const model = ensureModel(path, state.saved, languagesRef.current[path] ?? languageOf(path))
-    const merged = mergeHunk(model.getValue(), review.disk, change)
-    // `markDirty` stays quiet while a review is pending, so the setValue below
-    // does not paint a tab the user never edited.
-    model.setValue(merged)
-    if (merged === review.disk) {
-      files.current.set(path, { version: review.version, saved: review.disk })
+    modelFor(path, text, languagesRef.current[path] ?? languageOf(path))
+    try {
+      if (text === review.disk) {
+        files.current.set(path, { version: review.version, saved: review.disk })
+      } else {
+        const result = await runtime.files.write(sessionId, path, text, review.version)
+        files.current.set(path, { version: result.version, saved: text })
+      }
       clearPending(path)
       clearDirty(path)
-      callbacks.current.onNotice(`已接受 ${baseName(path)} 的全部修改`)
+      setRevision(value => value + 1)
+      callbacks.current.onNotice(text === review.disk
+        ? `已接受 ${baseName(path)} 的全部修改`
+        : text === state.saved
+          ? `已放弃 ${baseName(path)} 的 Agent 修改`
+          : `已保存 ${baseName(path)} 的部分修改`)
+    } catch (error) {
+      callbacks.current.onError(error instanceof CoderError ? error.message : String(error))
     }
-    setRevision(value => value + 1)
-  }, [clearDirty, clearPending])
+  }, [runtime, sessionId, clearDirty, clearPending])
 
   /** Take the whole agent version at once. */
   const acceptAll = useCallback((path: string): void => {
     const review = pendingRef.current[path]
     if (review === undefined) return
-    modelFor(path, review.disk, languagesRef.current[path] ?? languageOf(path))
-    files.current.set(path, { version: review.version, saved: review.disk })
-    clearPending(path)
-    clearDirty(path)
-    setRevision(value => value + 1)
-    callbacks.current.onNotice(`已接受 ${baseName(path)} 的全部修改`)
-  }, [clearDirty, clearPending])
+    void settleReview(path, review.disk)
+  }, [settleReview])
 
-  /** Undo every hunk, including ones accepted earlier, and restore the file. */
-  const rejectAll = useCallback(async (path: string): Promise<void> => {
-    const review = pendingRef.current[path]
+  /** Keep the buffer's lines everywhere, restoring the file on disk. */
+  const rejectAll = useCallback((path: string): void => {
     const state = files.current.get(path)
-    if (review === undefined || state === undefined) return
-    const model = ensureModel(path, state.saved, languagesRef.current[path] ?? languageOf(path))
-    if (model.getValue() !== state.saved) model.setValue(state.saved)
-    try {
-      const result = await runtime.files.write(sessionId, path, state.saved, review.version)
-      files.current.set(path, { version: result.version, saved: state.saved })
-      clearPending(path)
-      clearDirty(path)
-      setRevision(value => value + 1)
-      callbacks.current.onNotice(`已放弃 ${baseName(path)} 的 Agent 修改`)
-    } catch (error) {
-      callbacks.current.onError(error instanceof CoderError ? error.message : String(error))
-    }
-  }, [runtime, sessionId, clearDirty, clearPending])
+    if (state === undefined) return
+    void settleReview(path, state.saved)
+  }, [settleReview])
 
   /** Buffer text of one path, without touching its model. */
   const bufferOf = (path: string): string => {
@@ -433,6 +458,10 @@ export function EditorArea({
   const staleText = activePath === undefined ? undefined : stale[activePath]
   const review = activePath === undefined ? undefined : pendingWrites[activePath]
   const activeLanguage = activePath === undefined ? undefined : (languages[activePath] ?? languageOf(activePath))
+  // A picture is not editable text: its tab hides the save action, the view
+  // toggle and the language picker, all of which would act on an empty model.
+  const activeImage = activePath === undefined ? undefined : images[activePath]
+  const imageTab = activePath !== undefined && isImagePath(activePath)
   // Read from the live model so the preview follows unsaved edits too; the
   // revision state refreshes it on each keystroke and once a load fills the
   // buffer, since neither always reaches the editor's change stream.
@@ -477,7 +506,7 @@ export function EditorArea({
           </div>
         ))}
         <span className="dc-spacer" />
-        {activePath !== undefined && (
+        {activePath !== undefined && !imageTab && (
           <button
             type="button"
             className="dc-iconbtn"
@@ -496,8 +525,9 @@ export function EditorArea({
           sessionId={sessionId}
           path={activePath}
           language={activeLanguage}
-          previewable={activeLanguage === 'markdown'}
+          previewable={activeLanguage === 'markdown' && !imageTab}
           previewing={previewing}
+          image={imageTab}
           onOpen={(path) => { void open(path) }}
           onTogglePreview={() => setPreviewing(value => !value)}
           onLanguage={changeLanguage}
@@ -537,6 +567,11 @@ export function EditorArea({
       )}
       <div className="dc-editor-stack">
         <div ref={container} className="dc-editor" />
+        {activeImage !== undefined && activePath !== undefined && (
+          <div className="dc-image" data-dsh-coder-image="">
+            <img src={activeImage} alt={baseName(activePath)} draggable={false} />
+          </div>
+        )}
         {previewing && activePath !== undefined && review === undefined && (
           <PreviewPane path={activePath} source={previewSource} onError={onError} />
         )}
@@ -545,9 +580,9 @@ export function EditorArea({
             path={activePath}
             local={bufferOf(activePath)}
             disk={review.disk}
-            onAccept={change => acceptChange(activePath, change)}
+            onSettle={text => void settleReview(activePath, text)}
             onAcceptAll={() => acceptAll(activePath)}
-            onRejectAll={() => void rejectAll(activePath)}
+            onRejectAll={() => rejectAll(activePath)}
           />
         )}
       </div>

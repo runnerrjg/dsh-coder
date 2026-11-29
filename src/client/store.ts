@@ -174,6 +174,32 @@ export function editorBridgeOf(sessionId: string): Store<EditorBridge | undefine
   return bridgeStoreOf(sessionId)
 }
 
+/** How the mounted workbench opens one transcript file link, by Session. */
+const transcriptOpeners = new Map<string, (path: string) => void>()
+
+/**
+ * Publish the mounted workbench as the target of this Session's file links.
+ * @param sessionId - Session the workbench is showing.
+ * @param open - receives the path the transcript resolved, absolute or
+ * workspace-relative.
+ * @returns a disposer that only removes this opener.
+ */
+export function provideTranscriptOpener(sessionId: string, open: (path: string) => void): () => void {
+  transcriptOpeners.set(sessionId, open)
+  return () => {
+    if (transcriptOpeners.get(sessionId) === open) transcriptOpeners.delete(sessionId)
+  }
+}
+
+/**
+ * Opener of one Session's transcript links.
+ * @param sessionId - Session to look up.
+ * @returns the mounted workbench's opener, or undefined while it is away.
+ */
+export function transcriptOpenerOf(sessionId: string): ((path: string) => void) | undefined {
+  return transcriptOpeners.get(sessionId)
+}
+
 /** Working-directory-relative label of one path. */
 export function baseName(path: string): string {
   const parts = path.split(/[\\/]+/).filter(Boolean)

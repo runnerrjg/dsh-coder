@@ -11,7 +11,9 @@ import {
   CoderFileError,
   copyPath,
   listDirectory,
+  mediaTypeOf,
   readFile as readWorkspaceFile,
+  readMedia,
   renamePath,
   removePath,
   writeFile as writeWorkspaceFile,
@@ -107,6 +109,30 @@ test('rejects binary content', async () => {
   await assert.rejects(
     () => readWorkspaceFile(root, 'blob.bin'),
     (error) => error instanceof CoderFileError && error.code === 'not-text',
+  )
+})
+
+test('reads an image as base64 with the MIME its extension implies', async () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="2" height="2"/></svg>\n'
+  await writeFile(join(root, 'src', 'icon.svg'), svg)
+  const result = await readMedia(root, 'src/icon.svg')
+  assert.equal(result.mime, 'image/svg+xml')
+  assert.equal(Buffer.from(result.base64, 'base64').toString('utf8'), svg)
+  assert.equal(result.path, 'src/icon.svg')
+  assert.equal(result.bytes, Buffer.byteLength(svg))
+})
+
+test('media reads are limited to renderable images and to the workspace', async () => {
+  await writeWorkspaceFile(root, 'notes/plain.txt', 'text\n', undefined)
+  assert.equal(mediaTypeOf('a/b/photo.JPEG'), 'image/jpeg')
+  assert.equal(mediaTypeOf('no-extension'), undefined)
+  await assert.rejects(
+    () => readMedia(root, 'notes/plain.txt'),
+    (error) => error instanceof CoderFileError && error.code === 'not-media',
+  )
+  await assert.rejects(
+    () => readMedia(root, '../escape.svg'),
+    (error) => error instanceof CoderFileError && error.code === 'outside-workspace',
   )
 })
 

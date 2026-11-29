@@ -8,7 +8,7 @@
  * the top-left seat that stays. Leaving the workbench restores the sidebar the
  * user had before entering.
  */
-import { useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useSyncExternalStore } from 'react'
 import type { CoderRuntime } from '../services.ts'
@@ -50,6 +50,11 @@ export function CodeModePanel({ runtime, renderSlot, SessionProvider }: CodeMode
       setReference(current => current === next ? undefined : current)
     }
   }, [runtime, sessionId])
+
+  // From here on a transcript file link belongs to this panel's editor: the
+  // conversation asks the right Sidebar to open it, and this layout has no such
+  // surface. Installing on mount also means every service it observes is up.
+  useEffect(() => { runtime.installTranscriptFileBridge?.() }, [runtime])
 
   // Fold the sidebar once on entry and restore it on exit. The frame publishes
   // its folded state as an attribute, so this reads the real presentation

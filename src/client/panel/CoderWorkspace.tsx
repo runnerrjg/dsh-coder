@@ -9,7 +9,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ReactNode } from 'react'
 import type { CoderRuntime } from '../services.ts'
 import { CoderError } from '../services.ts'
-import { baseName, layoutStore, useStore } from '../store.ts'
+import { baseName, layoutStore, provideTranscriptOpener, useStore } from '../store.ts'
 import type { SessionListLike, SlotStandardProps } from '../types.ts'
 import { Explorer } from '../explorer/Explorer.tsx'
 import { EditorArea } from '../editor/EditorArea.tsx'
@@ -25,6 +25,30 @@ export interface CoderWorkspaceProps extends SlotStandardProps {
 
 /** Frame width below which the explorer folds into its 48px icon rail. */
 const EXPLORER_RAIL_BREAKPOINT = 960
+
+/**
+ * Turn a path written in the conversation into a workspace-relative one.
+ *
+ * Transcript links are written the way the agent saw the file: relative to the
+ * Session directory, which is the workspace root, or absolute. The editor keys
+ * every tab and every explorer row by the workspace-relative form, so an
+ * absolute path inside the root is shortened; one outside it is not openable
+ * here at all, because the Host route refuses to leave the workspace.
+ * @param raw - label of the clicked file link.
+ * @param root - absolute workspace root, empty while it is still resolving.
+ * @returns the relative path, or undefined when the link leaves the workspace.
+ */
+function linkedPath(raw: string, root: string): string | undefined {
+  let path = raw.trim().replace(/\\/g, '/')
+  // `file.ts:12` and `file.ts:12:3` name a location in the same file.
+  path = path.replace(/:\d+(?::\d+)?$/, '')
+  if (path === '') return undefined
+  const base = root.replace(/\\/g, '/').replace(/\/+$/, '')
+  if (base !== '' && path.startsWith(`${base}/`)) path = path.slice(base.length + 1)
+  path = path.replace(/^\.\//, '')
+  if (path.startsWith('/') || /^[a-z]:\//i.test(path)) return undefined
+  return path
+}
 
 /** A drag handle is one pointer gesture writing one layout field. */
 function useSplitter(apply: (delta: number) => void) {
@@ -116,9 +140,26 @@ export function CoderWorkspace({
     setChanged(current => new Set(current).add(path))
   }, [])
 
+  /** Open a transcript file link in the editor column. */
+  const openLinkedFile = useCallback((raw: string) => {
+    const path = linkedPath(raw, rootPath)
+    if (path === undefined) {
+      onError('只能打开当前工作区内的文件')
+      return
+    }
+    openFile(path)
+  }, [onError, openFile, rootPath])
+
   const onCursor = useCallback((line: number, column: number) => {
     setCursor({ line, column })
   }, [])
+
+  // While this workbench is mounted, transcript file links arrive here with the
+  // path the Markdown renderer resolved, instead of going to the right Sidebar.
+  useEffect(
+    () => (sessionId === undefined ? undefined : provideTranscriptOpener(sessionId, openLinkedFile)),
+    [sessionId, openLinkedFile],
+  )
 
   /** Open the dock's terminal on one workspace folder. */
   const openTerminalAt = useCallback((path: string) => {

@@ -7,7 +7,7 @@ export type IconName =
   | 'save' | 'diff' | 'back' | 'plus' | 'trash' | 'refresh' | 'collapse'
   | 'explorer' | 'search' | 'close' | 'code' | 'eye' | 'filter'
   | 'rename' | 'copy' | 'cut' | 'paste' | 'check' | 'folder-open'
-  | 'more' | 'file-plus' | 'folder-plus'
+  | 'more' | 'file-plus' | 'folder-plus' | 'split'
 
 const PATHS: Record<IconName, ReactElement> = {
   'chevron': <path d="M2 4l4 4 4-4" />,
@@ -38,6 +38,7 @@ const PATHS: Record<IconName, ReactElement> = {
   'more': <><circle cx="3" cy="8" r="1" fill="currentColor" stroke="none" /><circle cx="8" cy="8" r="1" fill="currentColor" stroke="none" /><circle cx="13" cy="8" r="1" fill="currentColor" stroke="none" /></>,
   'file-plus': <><path d="M4 1h5l3 3v5" /><path d="M4 1v14h4" /><path d="M11 10v6M8 13h6" /></>,
   'folder-plus': <><path d="M1 3h5l1.5 2H15v3" /><path d="M1 3v10h5" /><path d="M12 10v6M9 13h6" /></>,
+  'split': <><path d="M2 3h12v10H2z" /><path d="M8 3v10" /></>,
 }
 
 /** One 16px icon. */

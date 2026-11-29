@@ -101,6 +101,13 @@ export function ChatPane({
     && useSession !== undefined
     && useConversation !== undefined
     && useSessions !== undefined
+
+  // File links are not handled here: the conversation resolves them and calls
+  // the right Sidebar, which this panel's layout does not mount. The workbench
+  // re-aims that call at its own editor (see `panel/transcriptLinks.ts`), so the
+  // transcript keeps its own rendering and the exact path it resolved, even for
+  // image links whose label is prose rather than a path.
+
   return (
     <section className="dc-chat" aria-label="Agent 对话" data-dsh-coder-chat="">
       <div className="dc-chat-head">

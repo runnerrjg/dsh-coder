@@ -8,10 +8,11 @@
 
 - **三栏工作台**：资源管理器 / 编辑器 / 对话，列宽可拖拽、双击复位，布局记忆在 `localStorage`。
 - **Monaco 编辑器**：多标签、语法高亮、查找替换、撤销重做、未保存标记、`Cmd/Ctrl+S` 保存、编辑基线冲突提示。
+- **图片预览**：`png/jpg/jpeg/gif/webp/avif/bmp/ico/svg` 直接渲染图片（不从源码文本打开），透明图带棋盘格背景；对话里点图片文件链接即可看到图，这类标签没有保存与语言模式。
 - **资源管理器（VS Code 形态）**：标题栏工具栏（新建文件 / 新建文件夹 / 刷新 / 全部折叠 / 更多菜单）；可折叠的「打开的编辑器」区；根文件夹行；22px 行高、每级 8px 缩进参考线与类型着色的文件图标；聚焦树后直接键入即可按名称过滤（匹配高亮、目录显示匹配数、`Esc` 清除）；按会话工作区懒加载，目录级 `changes` 订阅自动刷新（折叠即取消），Agent 修改行尾圆点；保留右键菜单、行内重命名、删除、复制/剪切/粘贴；窄窗口折叠为 48px 图标栏，hover 展开浮层。
 - **对话面板**：通过官方 `conversation.content` Component Factory 以 `embedded` 变体复用，流式回复、工具调用卡片、输入框、模型选择都是原生实现。
-- **Agent 改动 diff**：外部写入磁盘后标签页提示，可就地打开「磁盘最新 ↔ 编辑器内容」的 Monaco Diff 视图。
-- **内置终端**：xterm 终端，多标签、自适应尺寸，走官方 `remote.terminal` 的 attach 协议（快照 + 有序输出 + 序列化输入）。
+- **Agent 改动 diff**：外部写入磁盘后标签页提示，编辑器就地把「磁盘最新 ↔ 编辑器内容」做成内联 diff；鼠标悬停到修改区域时右下角浮现「保留 / 撤销」，逐块决定，全部决定后一次性落盘（全保留不改写磁盘，撤回部分则写回合并结果）。
+- **内置终端**：xterm 终端，多标签、自适应尺寸，走官方 `remote.terminal` 的 attach 协议（快照 + 有序输出 + 序列化输入）；终端属于会话而不属于面板，从代码模式切到 Agent 再切回来，shell、滚动缓冲区与标签都还在，不会重新初始化。
 
 ## 安装
 
@@ -52,6 +53,7 @@ dsh --profile coder web
 | `workspaceFiles.read/list/changes` | 线上标识为 SessionId（Typert lookup 解析 scope） | 同 | 传 sessionId 即可 |
 | `terminal.*` | 首参是 `Agent`，线上标识为 SessionId | 同 | 传 sessionId 即可 |
 | `retainedBy.mainView` | 由 `ui-session` 声明 | 同 | 用它定位当前会话 |
+| `sidebarRight.openResource(address)` | 对话里的文件链接经它打开 | 同 | 代码模式下接管该调用，把 `dsh-resource://file/session/<id>/<path>` 交给本面板编辑器 |
 | 会话摘要工作目录 | 可能缺失 | 可能缺失 | 缺失时调宿主 `root` 接口 |
 
 因此切换版本不需要改客户端代码，只需安装对应版本的 dsh；`ConversationContentInputProps` 的多余字段由 React 忽略，不做版本分支。
@@ -63,6 +65,7 @@ dsh 的 `workspaceFiles` Remote 明确只读，因此本插件的宿主半注册
 | op | 说明 |
 | --- | --- |
 | `read` / `stat` | 读取文本内容与版本哈希 |
+| `media` | 图片字节的 base64 与 MIME（图片预览用），非图片扩展名直接拒绝 |
 | `write` | 原子写（临时文件 + rename），`expectedVersion` 乐观并发 |
 | `list` / `mkdir` / `remove` | 目录浏览与创建/删除 |
 | `root` | 返回该会话解析后的工作区根（摘要缺路径时使用） |

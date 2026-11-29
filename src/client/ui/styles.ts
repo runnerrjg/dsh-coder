@@ -682,6 +682,33 @@ body[data-ds-dark-theme] .dc-root {
 /* Holds the editor and the preview overlay that can cover it. */
 .dc-editor-stack { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 
+/* An image tab: the picture itself, never its source text. The checkerboard
+   makes a transparent icon visible on both themes. */
+.dc-image {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow: auto;
+  background-color: var(--dsw-alias-bg-layer-2, #161a20);
+  background-image:
+    linear-gradient(45deg, rgba(128, 128, 128, 0.12) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(128, 128, 128, 0.12) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(128, 128, 128, 0.12) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(128, 128, 128, 0.12) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+.dc-image img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  image-rendering: auto;
+}
+
 /* Breadcrumbs: path segments with a per-directory picker, plus the view
    actions (Markdown preview, language mode) on the right. */
 .dc-breadcrumbs {
@@ -927,12 +954,91 @@ body[data-ds-dark-theme] .dc-root {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  font-size: 12px;
-  color: var(--dsw-alias-label-tertiary, #5a6373);
+  gap: 2px;
+  padding: 0 6px 0 4px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1, #1b1f26);
 }
-.dc-terminal-body { flex: 1 1 auto; min-height: 0; padding: 0 4px 4px; }
+.dc-terminal-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.dc-terminal-tabs::-webkit-scrollbar { display: none; }
+.dc-terminal-tab {
+  height: 22px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 180px;
+  padding: 0 4px 0 7px;
+  border-radius: var(--dsw-radius-xs, 4px);
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+.dc-terminal-tab:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary, #4d6bfe);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .dc-terminal-tab:hover { background: var(--dsw-alias-bg-layer-2, #161a20); color: var(--dsw-alias-label-secondary, #8a93a3); }
+}
+.dc-terminal-tab[data-active="true"] {
+  background: var(--dsw-alias-bg-layer-2, #161a20);
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+}
+.dc-terminal-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-terminal-tab-close {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  opacity: 0;
+  cursor: pointer;
+}
+.dc-terminal-tab[data-active="true"] .dc-terminal-tab-close { opacity: 0.75; }
+@media (hover: hover) {
+  .dc-terminal-tab:hover .dc-terminal-tab-close { opacity: 0.75; }
+  .dc-terminal-tab-close:hover { background: var(--dsw-alias-interactive-bg-hover); opacity: 1; }
+}
+.dc-terminal-head .dc-iconbtn { width: 22px; height: 22px; min-width: 22px; padding: 0; border-radius: 4px; }
+.dc-term-tools { position: relative; display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }
+.dc-term-menu { left: auto; right: 0; max-height: 240px; overflow-y: auto; }
+.dc-term-menu-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-term-menu-empty { padding: 6px 8px; color: var(--dsw-alias-label-tertiary, #5a6373); font-size: 12px; }
+.dc-terminal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+  display: flex;
+}
+.dc-terminal-pane { flex: 1 1 0; min-width: 0; min-height: 0; padding: 2px 4px 4px; }
+.dc-terminal-pane + .dc-terminal-pane { border-left: 0.5px solid var(--dsw-alias-border-l2, #262b33); padding-left: 6px; }
+.dc-term-xterm { width: 100%; height: 100%; }
+.dc-terminal-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+  font-size: 13px;
+}
 
 .dc-status {
   height: 24px;
@@ -974,24 +1080,50 @@ body[data-ds-dark-theme] .dc-root {
 /* Monaco measures its container, which has no content of its own here. */
 .dc-overlay-body > .dc-editor { position: absolute; inset: 0; }
 
-/* Agent write review: the inline diff plus one accept action per hunk. */
+/* Agent write review: the inline diff plus a Keep/Undo pair that appears while
+   the pointer is over a changed region. */
 .dc-review-count { font-size: 12px; color: var(--dsw-alias-label-secondary, #8a93a3); }
-.dc-review-zone {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  margin: 2px 0 2px 10px;
-  padding: 0 10px;
-  border: 0.5px solid var(--dsw-alias-state-business-primary, #4d6bfe);
-  border-radius: 5px;
+.dc-review-actions {
+  position: absolute;
+  right: 22px;
+  bottom: 18px;
+  z-index: 6;
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  border: 0.5px solid var(--dsw-alias-border-l3, #3a4152);
+  border-radius: var(--dsw-radius-sm, 8px);
   background: var(--dsw-alias-bg-layer-3, #1e232b);
-  color: var(--dsw-alias-state-business-primary, #4d6bfe);
+  box-shadow: var(--dsw-elevation-panel, 0 8px 24px #0006);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.dc-review-actions[data-visible="true"] { opacity: 1; pointer-events: auto; }
+.dc-review-action {
+  height: 24px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 5px;
   font-family: inherit;
   font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
 }
+.dc-review-action[data-kind="keep"] {
+  background: var(--dsw-alias-state-success-primary, #2ea043);
+  color: #fff;
+}
 @media (hover: hover) {
-  .dc-review-zone:hover { background: var(--dsw-alias-interactive-bg-hover-accent); }
+  .dc-review-action[data-kind="keep"]:hover { filter: brightness(1.12); }
+}
+.dc-review-action[data-kind="undo"] {
+  background: var(--dsw-alias-bg-layer-2, #161a20);
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+  border: 0.5px solid var(--dsw-alias-border-l2, #262b33);
+}
+@media (hover: hover) {
+  .dc-review-action[data-kind="undo"]:hover { background: var(--dsw-alias-interactive-bg-hover); }
 }
 
 .dc-panel-empty {

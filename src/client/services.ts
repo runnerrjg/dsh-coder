@@ -1,7 +1,9 @@
 /**
- * Browser-side data access for the workbench: reads and watches go through
- * the shipping `workspaceFiles` Remote, while writes use the plugin's own
- * session-scoped HTTP channel because that Remote is read-only.
+ * Browser-side data access for the workbench: listings and watches go through
+ * the shipping `workspaceFiles` Remote, while reads and writes use the plugin's
+ * own session-scoped HTTP channel. That Remote is read-only and reports text
+ * without the file's final terminator, so the editor's own route is what keeps
+ * the exact bytes and the version its writes are checked against.
  */
 import type {
   ChatFragment,
@@ -15,9 +17,6 @@ import type {
 
 /** Host route the plugin registers for writes and metadata. */
 const ROUTE = '/dsh-coder/api'
-
-/** Page size used when a file is read completely. */
-const PAGE_LINES = 4000
 
 /** A failure the UI can branch on. */
 export class CoderError extends Error {
@@ -69,12 +68,22 @@ export interface LoadedFile {
   readonly version: string
 }
 
+/** One image the preview can paint without a Monaco model. */
+export interface LoadedMedia {
+  readonly mime: string
+  /** `data:` URL the `<img>` element points at. */
+  readonly dataUrl: string
+  readonly bytes: number
+}
+
 /** File operations the workbench components share. */
 export interface FileClient {
   root(sessionId: string): Promise<string>
   /** Absolute Host path of one workspace-relative path; `.` is the root. */
   absolute(sessionId: string, path: string): Promise<string>
   read(sessionId: string, path: string, signal?: AbortSignal): Promise<LoadedFile>
+  /** Image bytes as a data URL; rejects anything the Host cannot render. */
+  media(sessionId: string, path: string, signal?: AbortSignal): Promise<LoadedMedia>
   list(sessionId: string, path: string, signal?: AbortSignal): Promise<{ path: string, entries: readonly DirectoryEntry[] }>
   write(sessionId: string, path: string, text: string, expectedVersion?: string): Promise<{ version: string }>
   mkdir(sessionId: string, path: string): Promise<void>
@@ -97,17 +106,22 @@ export function createFileClient(remote: CoderRemote): FileClient {
       return path === '' || path === '.' ? base : `${base}/${path}`
     },
     async read(sessionId, path, signal) {
-      const first = valueOf(await remote.workspaceFiles.read(sessionId, path, { limit: PAGE_LINES }, signal))
-      if (first.eof) return { path: first.absolutePath, text: first.text, version: first.version }
-      const pages: string[] = [first.text]
-      let offset = first.offset + first.lines
-      for (;;) {
-        const next = valueOf(await remote.workspaceFiles.read(sessionId, path, { offset, limit: PAGE_LINES }, signal))
-        pages.push(next.text)
-        if (next.eof || next.lines === 0) break
-        offset = next.offset + next.lines
-      }
-      return { path: first.absolutePath, text: pages.join('\n'), version: first.version }
+      // The Host route returns the file's exact bytes plus the hash its write
+      // route checks. The Remote read reports lines joined without the final
+      // terminator and a different freshness token, so saving what it returned
+      // would drop a trailing newline and fail the version check.
+      const value = await callHost<{ absolutePath: string, text: string, version: string }>(
+        { op: 'read', sessionId, path },
+        signal,
+      )
+      return { path: value.absolutePath, text: value.text, version: value.version }
+    },
+    async media(sessionId, path, signal) {
+      const value = await callHost<{ mime: string, base64: string, bytes: number }>(
+        { op: 'media', sessionId, path },
+        signal,
+      )
+      return { mime: value.mime, dataUrl: `data:${value.mime};base64,${value.base64}`, bytes: value.bytes }
     },
     async list(sessionId, path, signal) {
       const listing = valueOf(await remote.workspaceFiles.list(sessionId, path, signal))
@@ -163,6 +177,7 @@ export function createServices(
   openCodeMode: () => void,
   toggleSidebar: () => void,
   addToChat: (sessionId: string, fragment: ChatFragment) => boolean,
+  installTranscriptFileBridge: () => void,
 ): CoderServices & { readonly files: FileClient } {
   const files = createFileClient(remote)
   const paths = remote.session
@@ -174,6 +189,7 @@ export function createServices(
     openCodeMode,
     toggleSidebar,
     addToChat,
+    installTranscriptFileBridge,
     files,
     async canReveal() {
       if (paths === undefined) return false

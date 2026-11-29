@@ -13,6 +13,7 @@ import {
   listDirectory,
   makeDirectory,
   readFile,
+  readMedia,
   renamePath,
   removePath,
   statFile,
@@ -29,9 +30,34 @@ export const inject = ['webServer']
 /** Route prefix owned by this plugin. */
 export const ROUTE = '/dsh-coder/api'
 
-/** The slice of the Host workspaceFiles service the code workbench needs. */
+/**
+ * The slice of the Host workspaceFiles service the code workbench needs.
+ * `scopeOf` landed after 0.2.2, so it is optional and the resolution below
+ * falls back to the services that method itself wraps.
+ */
 interface WorkspaceFilesService {
-  scopeOf(sessionId: string, signal?: AbortSignal): Promise<{ workspaceRoot: string } | undefined>
+  scopeOf?(sessionId: string, signal?: AbortSignal): Promise<{ workspaceRoot?: string } | undefined>
+}
+
+/** Host sessions service: the live Session for one identity. */
+interface SessionsService {
+  get?(sessionId: string): unknown
+}
+
+/** Host sandbox policy: folds a Session's recorded cwd into its workspace root. */
+interface SandboxPolicyService {
+  readonly workspaceRoot?: string
+  resolve?(request: { session?: unknown }): { workspaceRoot?: string } | undefined
+}
+
+/** Host persistence: the stored Session header, used when the Session is not live. */
+interface SessionPersistenceService {
+  stat?(sessionId: string, options?: { signal?: AbortSignal }): Promise<{ header?: { cwd?: string } } | undefined>
+}
+
+/** Host projection cache: the remembered working directory of a stored Session. */
+interface SessionProjectionCacheService {
+  cachedSnapshot?(header: unknown, keys: readonly string[]): { values?: { workingDirectory?: string } } | undefined
 }
 
 /** The Cordis context slice this plugin uses. */
@@ -110,12 +136,40 @@ export function apply(ctx: HostContext, config: Partial<CoderFilesConfig> = {}):
   const webServer = ctx.get('webServer') as WebServerService | undefined
   if (webServer === undefined) throw new Error('dsh-coder: the webServer service is required')
 
+  /** Non-empty string guard for every root the services below can report. */
+  const nonEmpty = (value: unknown): value is string => typeof value === 'string' && value !== ''
+
+  /**
+   * Resolve the workspace root of one Session.
+   *
+   * 0.2.3 answers this with `workspaceFiles.scopeOf`; 0.2.2 does not have that
+   * method at all, and used to fail every write with "scopeOf is not a
+   * function". The fallbacks mirror what `scopeOf` does internally: the live
+   * Session plus the sandbox policy, then the stored Session's header.
+   */
   const rootOf = async (sessionId: string): Promise<string> => {
     const files = ctx.get('workspaceFiles') as WorkspaceFilesService | undefined
     if (files === undefined) throw new CoderFileError('bad-request', 'The workspaceFiles service is not mounted')
-    const scope = await files.scopeOf(sessionId)
-    if (scope === undefined) throw new CoderFileError('not-found', `Session ${sessionId} has no workspace`)
-    return scope.workspaceRoot
+    const scope = await files.scopeOf?.(sessionId)
+    if (nonEmpty(scope?.workspaceRoot)) return scope.workspaceRoot
+
+    const policy = ctx.get('sandboxPolicy') as SandboxPolicyService | undefined
+    const sessions = ctx.get('sessions') as SessionsService | undefined
+    const live = sessions?.get?.(sessionId)
+    const resolved = live === undefined ? undefined : policy?.resolve?.({ session: live })
+    if (nonEmpty(resolved?.workspaceRoot)) return resolved.workspaceRoot
+
+    const persistence = ctx.get('sessionPersistence') as SessionPersistenceService | undefined
+    const stored = await persistence?.stat?.(sessionId)
+    if (stored !== undefined) {
+      const cache = ctx.get('sessionProjectionCache') as SessionProjectionCacheService | undefined
+      const cached = cache?.cachedSnapshot?.(stored.header, ['workingDirectory'])?.values?.workingDirectory
+      const root = nonEmpty(cached) ? cached : stored.header?.cwd
+      if (nonEmpty(root)) return root
+      // A stored Session with no recorded cwd still lands on the default root.
+      if (nonEmpty(policy?.workspaceRoot)) return policy.workspaceRoot
+    }
+    throw new CoderFileError('not-found', `Session ${sessionId} has no workspace`)
   }
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -141,6 +195,13 @@ export function apply(ctx: HostContext, config: Partial<CoderFilesConfig> = {}):
         }
         case 'stat': {
           const result = await statFile(root, requiredString(body.path, 'path'), limits)
+          respond(res, 200, { ok: true, value: result })
+          return
+        }
+        case 'media': {
+          // Images are answered base64 so one POST stays the only transport;
+          // the client turns it into a `data:` URL for its `<img>`.
+          const result = await readMedia(root, requiredString(body.path, 'path'), limits)
           respond(res, 200, { ok: true, value: result })
           return
         }

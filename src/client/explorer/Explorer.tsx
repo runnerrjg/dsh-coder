@@ -178,10 +178,28 @@ export function Explorer({
   }, [load, watch])
 
   // The editor's active tab also selects its row, and a row click selects in
-  // the tree even when it does not open an editor (directories).
+  // the tree even when it does not open an editor (directories). A file opened
+  // from somewhere else — a conversation link, a breadcrumb — is revealed the
+  // way the product's explorer auto-reveals the active editor: its ancestors
+  // open and their listings load so the row is actually on screen.
   useEffect(() => {
-    if (selectedPath !== undefined) setCursor(selectedPath)
-  }, [selectedPath])
+    if (selectedPath === undefined) return
+    setCursor(selectedPath)
+    const segments = selectedPath.split('/').filter(Boolean)
+    const dirs = segments.slice(0, -1).map((_, index) => segments.slice(0, index + 1).join('/'))
+    if (dirs.length === 0) return
+    setRootOpen(true)
+    setExpanded((current) => {
+      if (dirs.every(dir => current.has(dir))) return current
+      const next = new Set(current)
+      for (const dir of dirs) next.add(dir)
+      return next
+    })
+    for (const dir of dirs) {
+      void load(dir)
+      watch(dir)
+    }
+  }, [selectedPath, load, watch])
 
   // ───── Tree expansion ─────
 
@@ -296,14 +314,23 @@ export function Explorer({
   // ───── New file / directory form ─────
 
   const submitForm = async (): Promise<void> => {
-    const name = draft.trim()
+    // A trailing slash is how the context menu seeds a folder path; it must not
+    // reach the Host, which would create the directory under that name.
+    const name = draft.trim().replace(/\/+$/, '')
     if (name === '') return
+    const dir = parentOf(name)
     try {
       if (form === 'directory') await runtime.files.mkdir(sessionId, name)
       else await runtime.files.write(sessionId, name, '', undefined)
       setDraft('')
       setForm(undefined)
-      await load('.')
+      // Refresh the folder the entry landed in and open it, so a folder created
+      // from a subfolder's context menu shows up right away.
+      if (dir !== '.') {
+        setExpanded(current => new Set(current).add(dir))
+        watch(dir)
+      }
+      await load(dir)
       if (form === 'file') onOpen(name)
     } catch (error) {
       onError(error instanceof CoderError ? error.message : String(error))

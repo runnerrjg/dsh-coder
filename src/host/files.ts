@@ -17,6 +17,7 @@ export type CoderFileErrorCode =
   | 'not-regular-file'
   | 'not-directory'
   | 'not-text'
+  | 'not-media'
   | 'too-large'
   | 'version-conflict'
 
@@ -65,6 +66,17 @@ export interface CoderReadResult {
   readonly text: string
   readonly version: string
   readonly bytes: number
+}
+
+/** One image the workbench can paint instead of opening as text. */
+export interface CoderMediaResult {
+  readonly path: string
+  readonly absolutePath: string
+  readonly mime: string
+  /** File bytes, base64-encoded so the browser can build a `data:` URL. */
+  readonly base64: string
+  readonly bytes: number
+  readonly version: string
 }
 
 /** Identity of one file without its content. */
@@ -152,6 +164,65 @@ export async function readFile(
     text: bytes.toString('utf8'),
     version: versionOf(bytes),
     bytes: bytes.length,
+  }
+}
+
+/**
+ * MIME types the workbench renders as a picture.
+ *
+ * The browser half keeps the same extension list to decide a tab is an image
+ * without a round trip, but this table is the authority: a path outside it is
+ * refused instead of being streamed to an `<img>`.
+ */
+const MEDIA_TYPES: Readonly<Record<string, string>> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+  svg: 'image/svg+xml',
+}
+
+/**
+ * MIME type of one path when it is a renderable image.
+ * @param path - workspace-relative or absolute path.
+ * @returns the MIME type, or undefined for anything else.
+ */
+export function mediaTypeOf(path: string): string | undefined {
+  const name = path.toLowerCase()
+  const dot = name.lastIndexOf('.')
+  return dot < 0 ? undefined : MEDIA_TYPES[name.slice(dot + 1)]
+}
+
+/** Read one image through the containment and size guards, base64-encoded. */
+export async function readMedia(
+  root: string,
+  path: string,
+  config: CoderFilesConfig = DEFAULT_FILES_CONFIG,
+): Promise<CoderMediaResult> {
+  const mime = mediaTypeOf(path)
+  if (mime === undefined) {
+    throw new CoderFileError('not-media', `${path} is not an image the preview can render`)
+  }
+  const absolute = resolveTarget(root, path, config)
+  await assertRealPathInside(root, absolute)
+  const stat = await fs.lstat(absolute).catch(() => undefined)
+  if (stat === undefined) throw new CoderFileError('not-found', `${path} does not exist`)
+  if (!stat.isFile()) throw new CoderFileError('not-regular-file', `${path} is not a regular file`)
+  if (stat.size > config.maxFileBytes) {
+    throw new CoderFileError('too-large', `${path} is larger than ${config.maxFileBytes} bytes`)
+  }
+  const bytes = await fs.readFile(absolute)
+  return {
+    path: relative(root, absolute) || '.',
+    absolutePath: absolute,
+    mime,
+    base64: bytes.toString('base64'),
+    bytes: bytes.length,
+    version: versionOf(bytes),
   }
 }
 
