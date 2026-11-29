@@ -7,7 +7,7 @@ export type IconName =
   | 'save' | 'diff' | 'back' | 'plus' | 'trash' | 'refresh' | 'collapse'
   | 'explorer' | 'search' | 'close' | 'code' | 'eye' | 'filter'
   | 'rename' | 'copy' | 'cut' | 'paste' | 'check' | 'folder-open'
-  | 'more' | 'file-plus' | 'folder-plus' | 'split'
+  | 'more' | 'file-plus' | 'folder-plus' | 'split' | 'history' | 'settings'
 
 const PATHS: Record<IconName, ReactElement> = {
   'chevron': <path d="M2 4l4 4 4-4" />,
@@ -39,6 +39,10 @@ const PATHS: Record<IconName, ReactElement> = {
   'file-plus': <><path d="M4 1h5l3 3v5" /><path d="M4 1v14h4" /><path d="M11 10v6M8 13h6" /></>,
   'folder-plus': <><path d="M1 3h5l1.5 2H15v3" /><path d="M1 3v10h5" /><path d="M12 10v6M9 13h6" /></>,
   'split': <><path d="M2 3h12v10H2z" /><path d="M8 3v10" /></>,
+  'history': <><circle cx="8" cy="8" r="6" /><path d="M8 4.5V8l2.5 1.8" /></>,
+  // Sliders rather than a gear: a cog at 14px turns into a sun, while two
+  // tracks with knobs stay legible and read as "settings" in dev tools.
+  'settings': <><path d="M2 4.5h4.4M9.4 4.5H14" /><circle cx="7.9" cy="4.5" r="1.5" /><path d="M2 11.5h6.4M11.4 11.5H14" /><circle cx="9.9" cy="11.5" r="1.5" /></>,
 }
 
 /** One 16px icon. */

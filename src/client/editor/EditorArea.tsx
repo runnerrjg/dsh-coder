@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CoderRuntime } from '../services.ts'
 import { CoderError } from '../services.ts'
-import { baseName, dirtyTabsOf, languageOf, provideEditorBridge, tabsOf, useStore } from '../store.ts'
+import { baseName, dirtyTabsOf, editorScopeOf, languageOf, provideEditorBridge, tabsOf, useStore } from '../store.ts'
 import { createEditor, disposeModel, ensureModel, isModelFor, modelFor, modelPath, monaco } from './monaco.ts'
 import { Breadcrumbs } from './Breadcrumbs.tsx'
 import { ChangeReview } from './ChangeReview.tsx'
@@ -21,6 +21,11 @@ import { Icon } from '../ui/Icon.tsx'
 export interface EditorAreaProps {
   readonly runtime: CoderRuntime
   readonly sessionId: string
+  /**
+   * Workspace root of the Session, empty until resolved. Tabs are scoped by it —
+   * not by the Session — so another chat in the same folder keeps the column.
+   */
+  readonly rootPath: string
   readonly openTarget?: { readonly path: string, readonly nonce: number } | undefined
   onError(message: string): void
   onNotice(message: string): void
@@ -47,13 +52,16 @@ interface PendingWrite {
 
 /** Editor column component. */
 export function EditorArea({
-  runtime, sessionId, openTarget, onError, onNotice, onFileChanged, onCursor, onActivePath,
+  runtime, sessionId, rootPath, openTarget, onError, onNotice, onFileChanged, onCursor, onActivePath,
 }: EditorAreaProps) {
-  const store = tabsOf(sessionId)
+  // Tabs belong to the workspace: starting another chat in the same folder must
+  // leave the column exactly as it was.
+  const scope = editorScopeOf(sessionId, rootPath)
+  const store = tabsOf(scope)
   const tabs = useStore(store)
   // Buffer state is shared so the Open Editors section can render the same
   // unsaved markers the tab strip shows.
-  const dirtyStore = dirtyTabsOf(sessionId)
+  const dirtyStore = dirtyTabsOf(scope)
   const dirty = useStore(dirtyStore)
   const [stale, setStale] = useState<Readonly<Record<string, string>>>({})
   const [pendingWrites, setPendingWrites] = useState<Readonly<Record<string, PendingWrite>>>({})
@@ -328,13 +336,13 @@ export function EditorArea({
   }, [store, dirtyStore])
 
   // Open Editors drives the same open/close entry points the tab strip uses.
-  useEffect(() => provideEditorBridge(sessionId, {
+  useEffect(() => provideEditorBridge(scope, {
     open: (path) => { void open(path) },
     close,
     closeAll: () => {
       for (const path of [...store.getSnapshot().paths]) close(path)
     },
-  }), [sessionId, open, close, store])
+  }), [scope, open, close, store])
 
   const save = useCallback(async (path: string) => {
     // A picture has no buffer to write: saving it would replace the image with

@@ -19,7 +19,7 @@ import '@xterm/xterm/css/xterm.css'
 import type { CoderRuntime } from '../services.ts'
 import { useStore } from '../store.ts'
 import type { TerminalFrame } from '../types.ts'
-import { dockOf, type TerminalTab } from './dock.ts'
+import { dockFor, type TerminalTab } from './dock.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { resolveColor, resolveFontFamily, resolveFontSize } from '../ui/tokens.ts'
 
@@ -49,6 +49,12 @@ function terminalAppearance(): {
 export interface TerminalPaneProps {
   readonly runtime: CoderRuntime
   readonly sessionId: string
+  /**
+   * Workspace root the workbench shows, empty until it is resolved. The dock is
+   * keyed by it — not by the Session — so a new chat in the same folder reuses
+   * the shells instead of starting a fresh one.
+   */
+  readonly rootPath: string
   readonly height: number
   /**
    * Folder the next tab should start in. The nonce makes every request distinct,
@@ -72,10 +78,11 @@ async function unwrap<T>(result: Promise<{ ok: boolean, value?: T, error?: { mes
 }
 
 /** Terminal dock component. */
-export function TerminalPane({ runtime, sessionId, height, cwd, onError, onClose }: TerminalPaneProps) {
-  // The dock, its emulators and its tab order outlive this component: leaving
-  // code mode unmounts the workbench, and a shell must not die with it.
-  const dock = dockOf(sessionId)
+export function TerminalPane({ runtime, sessionId, rootPath, height, cwd, onError, onClose }: TerminalPaneProps) {
+  // The dock, its emulators and its tab order outlive this component and belong
+  // to the workspace, not the chat: leaving code mode, or opening another chat in
+  // the same folder, must not start a second shell.
+  const dock = dockFor(sessionId, rootPath)
   const { tabs, active, split } = useStore(dock.store)
   const [menuOpen, setMenuOpen] = useState(false)
   const live = dock.live
@@ -102,6 +109,9 @@ export function TerminalPane({ runtime, sessionId, height, cwd, onError, onClose
   }, [dock])
 
   const attachTab = useCallback(async (dir?: string, asSplit = false) => {
+    // The Session that asks for the shell owns it on the Host; a shared dock may
+    // later show tabs of several Sessions, each keeping its own id.
+    const owner = sessionId
     const id = `coder-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
     const appearance = terminalAppearance()
     const term = new Terminal({
@@ -118,13 +128,13 @@ export function TerminalPane({ runtime, sessionId, height, cwd, onError, onClose
     host.className = 'dc-term-xterm'
     dock.counter += 1
     const title = `终端 ${dock.counter}`
-    const tab: TerminalTab = { key: id, remoteId: id, term, fit, host, opened: false, title, sequence: 0, disposed: false, pendingCwd: dir }
+    const tab: TerminalTab = { key: id, remoteId: id, sessionId: owner, term, fit, host, opened: false, title, sequence: 0, disposed: false, pendingCwd: dir }
     dock.add(tab, asSplit)
     setMenuOpen(false)
 
     try {
-      const environment = await unwrap(runtime.remote.terminal.environment(sessionId))
-      const created = await unwrap(runtime.remote.terminal.create(sessionId, {
+      const environment = await unwrap(runtime.remote.terminal.environment(owner))
+      const created = await unwrap(runtime.remote.terminal.create(owner, {
         id,
         cols: Math.min(environment.maxCols, 100),
         rows: Math.min(environment.maxRows, 26),
@@ -132,10 +142,10 @@ export function TerminalPane({ runtime, sessionId, height, cwd, onError, onClose
       if (tab.disposed) {
         // The tab was closed while the shell was starting; do not leak it on
         // the Host side.
-        void runtime.remote.terminal.close(sessionId, created.id).catch(() => undefined)
+        void runtime.remote.terminal.close(owner, created.id).catch(() => undefined)
         return
       }
-      const handle = runtime.remote.terminal.attach(sessionId, created.id)
+      const handle = runtime.remote.terminal.attach(owner, created.id)
       tab.handle = handle
       term.onData((data) => {
         tab.sequence += 1
@@ -177,7 +187,7 @@ export function TerminalPane({ runtime, sessionId, height, cwd, onError, onClose
       onError(error instanceof Error ? error.message : String(error))
       // A terminal that never started must not leave an empty tab behind.
       forgetTab(tab)
-      void runtime.remote.terminal.close(sessionId, id).catch(() => undefined)
+      void runtime.remote.terminal.close(owner, id).catch(() => undefined)
     }
   }, [focusTerm, forgetTab, onError, runtime, sessionId])
 
@@ -186,11 +196,13 @@ export function TerminalPane({ runtime, sessionId, height, cwd, onError, onClose
     if (tab !== undefined) {
       tab.disposed = true
       void tab.handle?.dispose()
-      void runtime.remote.terminal.close(sessionId, tab.remoteId).catch(() => undefined)
+      // Close through the Session that opened the shell: another chat may be
+      // showing this shared dock now.
+      void runtime.remote.terminal.close(tab.sessionId, tab.remoteId).catch(() => undefined)
       tab.term.dispose()
     }
     dock.forget(key)
-  }, [dock, live, runtime, sessionId])
+  }, [dock, live, runtime])
 
   /** Show one tab in the left pane, swapping it with the split pane if needed. */
   const selectTab = useCallback((key: string) => {
@@ -278,14 +290,14 @@ export function TerminalPane({ runtime, sessionId, height, cwd, onError, onClose
   // from the Agent finds the same terminals, with their scrollback, instead of
   // a fresh one. Teardown happens in `disposeDock`, not here.
   useEffect(() => {
-    const closeShell = (remoteId: string): void => {
-      void runtime.remote.terminal.close(sessionId, remoteId).catch(() => undefined)
+    const closeShell = (owner: string, remoteId: string): void => {
+      void runtime.remote.terminal.close(owner, remoteId).catch(() => undefined)
     }
     dock.closeShell = closeShell
     return () => {
       if (dock.closeShell === closeShell) dock.closeShell = undefined
     }
-  }, [dock, runtime, sessionId])
+  }, [dock, runtime])
 
   // One terminal is created for the first open of this Session; later tabs are
   // user-driven. The flag lives in the dock, so a panel switch does not add a

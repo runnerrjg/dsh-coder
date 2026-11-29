@@ -305,6 +305,7 @@ export function CoderWorkspace({
           <EditorArea
             runtime={runtime}
             sessionId={sessionId}
+            rootPath={rootPath}
             openTarget={openTarget}
             onError={onError}
             onNotice={onNotice}
@@ -328,6 +329,7 @@ export function CoderWorkspace({
               <TerminalPane
                 runtime={runtime}
                 sessionId={sessionId}
+                rootPath={rootPath}
                 height={layout.terminalHeight}
                 cwd={terminalCwd}
                 onError={onError}
@@ -358,7 +360,9 @@ export function CoderWorkspace({
             useSessions={useSessions}
             title={title}
             onWorkspaceSelected={(workspaceId, adopt) => runtime.openWorkspace(workspaceId, adopt)}
-            onBack={() => runtime.openConversation()}
+            onNewSession={runtime.chat.startSession}
+            onOpenSession={runtime.chat.openSession}
+            onOpenSettings={runtime.chat.openSettings}
           />
         </div>
       </div>

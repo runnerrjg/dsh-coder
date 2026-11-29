@@ -56,7 +56,7 @@ const React = (await import('react')).default
 const { act } = React
 const { createRoot } = await import('react-dom/client')
 const { EditorArea } = await import(new URL('../.test-build-editor/editor/EditorArea.js', import.meta.url).href)
-const { tabsOf } = await import(new URL('../.test-build-editor/store.js', import.meta.url).href)
+const { editorScopeOf, tabsOf } = await import(new URL('../.test-build-editor/store.js', import.meta.url).href)
 // Same URL the resolution hook hands to the editor, so this is the live module.
 const { instances, themes } = await import(new URL('./monaco-mock.mjs', import.meta.url).href)
 
@@ -104,6 +104,9 @@ function harness(sessionId, contents, options = {}) {
       return true
     }
   }
+  // The editor column is scoped by workspace, so every harness needs a root;
+  // the default keeps each test in its own scope.
+  const root = options.root ?? `/repo/${sessionId}`
   const container = document.getElementById('root')
   container.replaceChildren()
   const reactRoot = createRoot(container)
@@ -115,6 +118,7 @@ function harness(sessionId, contents, options = {}) {
       reactRoot.render(React.createElement(EditorArea, {
         runtime,
         sessionId,
+        rootPath: root,
         openTarget,
         onError: message => { throw new Error(message) },
         onNotice: message => calls.notice.push(message),
@@ -145,7 +149,7 @@ function harness(sessionId, contents, options = {}) {
     await act(async () => { await watchers.get(path)?.() })
     await flush()
   }
-  return { calls, container, unmount, render, flush, click, keydown, tabNames, tabCloses, writeExternally, watchers }
+  return { calls, container, root, unmount, render, flush, click, keydown, tabNames, tabCloses, writeExternally, watchers }
 }
 
 test('one editor instance serves every tab and binds each file text', async () => {
@@ -173,22 +177,22 @@ test('one editor instance serves every tab and binds each file text', async () =
   await h.render({ path: 'src/a.ts', nonce: 1 })
   assert.deepEqual(h.calls.read, ['src/a.ts'], 'opening reads the file once')
   assert.equal(editor.getModel()?.getValue(), contents['src/a.ts'], 'the model holds the file text')
-  assert.deepEqual(tabsOf('ed-tabs').getSnapshot().paths, ['src/a.ts'])
+  assert.deepEqual(tabsOf(h.root).getSnapshot().paths, ['src/a.ts'])
   assert.equal(h.container.querySelectorAll('.dc-tab').length, 1, 'one tab is rendered')
   assert.equal(h.container.querySelector('.dc-tab')?.getAttribute('data-active'), 'true')
   assert.equal(h.container.querySelector('.dc-empty'), null, 'the empty state is gone')
 
   await h.render({ path: 'src/b.ts', nonce: 2 })
   assert.equal(editor.getModel()?.getValue(), contents['src/b.ts'], 'the second file shows its own text')
-  assert.deepEqual(tabsOf('ed-tabs').getSnapshot().paths, ['src/a.ts', 'src/b.ts'])
+  assert.deepEqual(tabsOf(h.root).getSnapshot().paths, ['src/a.ts', 'src/b.ts'])
   assert.equal(instances.length - before, 1, 'a second file reuses the instance')
 
   await h.click(h.tabNames()[0])
-  assert.equal(tabsOf('ed-tabs').getSnapshot().active, 'src/a.ts', 'the tab strip activates the clicked tab')
+  assert.equal(tabsOf(h.root).getSnapshot().active, 'src/a.ts', 'the tab strip activates the clicked tab')
   assert.equal(editor.getModel()?.getValue(), contents['src/a.ts'], 'switching back restores the first file')
 
   await h.click(h.tabCloses()[1])
-  assert.deepEqual(tabsOf('ed-tabs').getSnapshot().paths, ['src/a.ts'], 'closing drops the tab')
+  assert.deepEqual(tabsOf(h.root).getSnapshot().paths, ['src/a.ts'], 'closing drops the tab')
   await h.unmount()
 })
 
@@ -307,7 +311,7 @@ test('breadcrumbs switch files, reframe the language and preview Markdown safely
   await h.click(rows().find(node => node.textContent === '上一级'))
   assert.deepEqual(rows().map(node => node.textContent), ['img', 'guide.md', 'notes.md'], '上一级 returns to the segment directory')
   await h.click(rows().find(node => node.textContent === 'notes.md'))
-  assert.equal(tabsOf('ed-crumbs').getSnapshot().active, 'docs/notes.md', 'picking a file opens it as a tab')
+  assert.equal(tabsOf(h.root).getSnapshot().active, 'docs/notes.md', 'picking a file opens it as a tab')
   assert.equal(instances.at(-1).getModel()?.getValue(), contents['docs/notes.md'])
 
   // The language picker retags the model without touching the file.
@@ -338,6 +342,51 @@ test('switching between two Markdown tabs repaints the preview with the new file
   assert.equal(h.container.querySelector('.dc-preview-body h1')?.textContent, '贡献', 'the preview follows the active tab')
   assert.ok(h.container.querySelector('.dc-preview-body')?.textContent.includes('感谢你愿意'), 'the body is the new buffer')
   await h.unmount()
+})
+
+test('a workspace root that resolves late takes the open files with it', () => {
+  // The workbench can open before the root is known; the column starts under a
+  // placeholder key and must not lose what was opened once the root arrives.
+  const placeholder = editorScopeOf('late-scope', '')
+  assert.match(placeholder, /^session:/, 'an unknown workspace gets a key of its own')
+  tabsOf(placeholder).set({ paths: ['src/a.ts'], active: 'src/a.ts' })
+
+  const scope = editorScopeOf('late-scope', '/repo/late')
+  assert.equal(scope, '/repo/late', 'the column moves to its workspace key')
+  assert.deepEqual(tabsOf(scope).getSnapshot().paths, ['src/a.ts'], 'the open file came along')
+  assert.equal(tabsOf(scope).getSnapshot().active, 'src/a.ts', 'and stays the active tab')
+  assert.deepEqual(tabsOf(placeholder).getSnapshot().paths, [], 'the placeholder keeps nothing')
+})
+
+test('another chat in the same workspace keeps the open files', async () => {
+  const contents = { 'src/a.ts': 'export const a = 1\n' }
+  const first = harness('chat-one', contents, { root: '/repo/shared' })
+  await first.render({ path: 'src/a.ts', nonce: 1 })
+  assert.deepEqual(first.tabNames().map(node => node.textContent), ['a.ts'])
+  await first.unmount()
+
+  // 新建会话: another Session, same folder. The column belongs to the folder, so
+  // the tab, its text and its active state must all be there again.
+  const second = harness('chat-two', contents, { root: '/repo/shared' })
+  await second.render()
+  assert.deepEqual(second.tabNames().map(node => node.textContent), ['a.ts'], 'the open file came along')
+  assert.equal(second.calls.read.length, 1, 'its content is loaded into the fresh instance')
+  assert.equal(second.container.querySelector('.dc-tab')?.getAttribute('data-active'), 'true')
+  assert.equal(second.container.querySelector('.dc-tab-name')?.title, 'src/a.ts', 'the tab keeps its path')
+  await second.unmount()
+})
+
+test('another workspace starts with an empty column', async () => {
+  const contents = { 'src/a.ts': 'export const a = 1\n' }
+  const first = harness('ws-one', contents, { root: '/repo/one' })
+  await first.render({ path: 'src/a.ts', nonce: 1 })
+  await first.unmount()
+
+  const second = harness('ws-two', contents, { root: '/repo/two' })
+  await second.render()
+  assert.equal(second.tabNames().length, 0, 'a different folder has its own column')
+  assert.ok(second.container.querySelector('.dc-empty'), 'and says so')
+  await second.unmount()
 })
 
 test('an image tab paints the picture instead of its source text', async () => {

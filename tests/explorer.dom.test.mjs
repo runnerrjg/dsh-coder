@@ -64,7 +64,7 @@ const tree = {
 }
 
 /** Fresh call log plus a runtime stub over the tree above. */
-function harness(sessionId) {
+function harness(sessionId, overrides = {}) {
   const calls = { list: [], read: [], open: [], error: [], write: [], rename: [], mkdir: [], remove: [], copy: [] }
   const runtime = {
     files: {
@@ -102,6 +102,7 @@ function harness(sessionId) {
     changedPaths: new Set(),
     onOpen: path => calls.open.push(path),
     onError: message => calls.error.push(message),
+    ...overrides,
   }
   const render = async (element = React.createElement(Explorer, props)) => {
     await act(async () => { root.render(element) })
@@ -186,8 +187,8 @@ test('new file, rename and the more menu reach the host', async () => {
 })
 
 test('Open Editors starts hidden and follows the view option', async () => {
-  const h = harness('s5')
-  tabsOf('s5').set({ paths: ['src/main.ts'], active: 'src/main.ts' })
+  const h = harness('s5', { rootPath: '/repo/s5' })
+  tabsOf('/repo/s5').set({ paths: ['src/main.ts'], active: 'src/main.ts' })
   await h.render()
 
   assert.equal(h.container.querySelector('.dc-section'), null, 'Open Editors is off by default')
@@ -206,19 +207,19 @@ test('Open Editors starts hidden and follows the view option', async () => {
 })
 
 test('Open Editors lists tabs and drives the editor bridge', async () => {
-  const h = harness('s4')
-  tabsOf('s4').set({ paths: ['src/main.ts'], active: 'src/main.ts' })
-  dirtyTabsOf('s4').set(new Set(['src/main.ts']))
+  const h = harness('s4', { rootPath: '/repo/s4' })
+  tabsOf('/repo/s4').set({ paths: ['src/main.ts'], active: 'src/main.ts' })
+  dirtyTabsOf('/repo/s4').set(new Set(['src/main.ts']))
   const opened = []
   let closedAll = 0
-  provideEditorBridge('s4', { open: path => opened.push(path), close: () => {}, closeAll: () => { closedAll += 1 } })
+  provideEditorBridge('/repo/s4', { open: path => opened.push(path), close: () => {}, closeAll: () => { closedAll += 1 } })
 
   await h.render(React.createElement('div', null,
-    React.createElement(OpenEditors, { sessionId: 's4' }),
+    React.createElement(OpenEditors, { sessionId: 's4', rootPath: '/repo/s4' }),
     React.createElement(Explorer, {
       runtime: h.runtime,
       sessionId: 's4',
-      rootPath: '/repo',
+      rootPath: '/repo/s4',
       selectedPath: 'src/main.ts',
       changedPaths: new Set(),
       onOpen: () => {},

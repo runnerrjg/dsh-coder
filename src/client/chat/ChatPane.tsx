@@ -11,6 +11,7 @@
  */
 import type { ReactNode } from 'react'
 import type { ConversationLike, SessionListLike, SessionSnapshotLike } from '../types.ts'
+import { HistoryMenu } from './HistoryMenu.tsx'
 import { Icon } from '../ui/Icon.tsx'
 
 /** Render-share the factory occurrence hands to its local view. */
@@ -90,12 +91,18 @@ export interface ChatPaneProps {
   readonly useSessions?: (<T>(select: (state: SessionListLike) => T) => T) | undefined
   readonly title: string
   onWorkspaceSelected(workspaceId: string, adopt: (sessionId: string) => void): void
-  onBack(): void
+  /** Start a new Session in the current Workspace. */
+  onNewSession(): void
+  /** Reveal one Session picked from the history menu. */
+  onOpenSession(sessionId: string): void
+  /** Open the shipped Settings surface. */
+  onOpenSettings(): void
 }
 
 /** Conversation column component. */
 export function ChatPane({
-  renderFactorySlot, sessionId, useSession, useConversation, useSessions, title, onWorkspaceSelected, onBack,
+  renderFactorySlot, sessionId, useSession, useConversation, useSessions, title, onWorkspaceSelected,
+  onNewSession, onOpenSession, onOpenSettings,
 }: ChatPaneProps) {
   const ready = renderFactorySlot !== undefined
     && useSession !== undefined
@@ -112,10 +119,16 @@ export function ChatPane({
     <section className="dc-chat" aria-label="Agent 对话" data-dsh-coder-chat="">
       <div className="dc-chat-head">
         <Icon name="chat" />
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
+        <span className="dc-chat-title">{title}</span>
         <span className="dc-spacer" />
-        <button type="button" className="dc-iconbtn" onClick={onBack} title="返回对话界面" aria-label="返回对话界面">
-          <Icon name="back" />
+        <button type="button" className="dc-iconbtn" onClick={onNewSession} title="新建会话" aria-label="新建会话">
+          <Icon name="plus" />
+        </button>
+        {useSessions === undefined
+          ? null
+          : <HistoryMenu useSessions={useSessions} sessionId={sessionId} onOpen={onOpenSession} />}
+        <button type="button" className="dc-iconbtn" onClick={onOpenSettings} title="设置" aria-label="设置">
+          <Icon name="settings" />
         </button>
       </div>
       <div className="dc-chat-body">

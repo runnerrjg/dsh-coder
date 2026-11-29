@@ -824,7 +824,7 @@ export function Explorer({
           openContextMenu(event, ['.'])
         }}
       >
-        {showOpenEditors && <OpenEditors sessionId={sessionId} />}
+        {showOpenEditors && <OpenEditors sessionId={sessionId} rootPath={rootPath} />}
         <div
           role="treeitem"
           aria-expanded={rootOpen}

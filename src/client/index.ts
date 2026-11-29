@@ -19,8 +19,9 @@ import { ShellCodeEntry } from './panel/ShellCodeEntry.tsx'
 import type { ShellCodeEntryInjected } from './panel/ShellCodeEntry.tsx'
 import { fragmentLabel, fragmentQuote, fragmentRange } from './editor/fragment.ts'
 import { installTranscriptFileBridge, type ResourceNavigator } from './panel/transcriptLinks.ts'
+import { createChatNavigation } from './panel/chatNavigation.ts'
 import { createServices } from './services.ts'
-import type { ChatFragment, CoderRemote, ConversationServiceLike, SessionsLike } from './types.ts'
+import type { ChatFragment, CoderRemote, ConversationServiceLike, SessionsLike, Source } from './types.ts'
 import { installStyles } from './ui/styles.ts'
 
 /** Panel id: the `main` keyed slot key and the header entry's registration id. */
@@ -55,16 +56,25 @@ interface SlotRegistry {
   inject(key: string, install: () => Generator<() => void, void, void>): void
 }
 
+/** Navigation face of the Workspace UI: open, start and reveal Sessions. */
+interface WorkspaceNavigation {
+  openWorkspace(workspaceId: string, adopt: (sessionId: string) => void): void
+  startSession(): void
+  openSession(sessionId: string): void
+}
+
 /** Minimal Cordis client context. */
 interface ClientContext {
   readonly slots: SlotRegistry
   readonly layout: {
     selectPanel(id: string | null): void
     toggleSidebar(): void
+    /** Absent on older clients; the chat header then cannot restore the panel. */
+    readonly panelInfo?: Source<{ readonly activePanelId: string | null }> | undefined
   }
   readonly sessions: SessionsLike
   readonly remote: CoderRemote
-  readonly uiWorkspace?: { openWorkspace(workspaceId: string, adopt: (sessionId: string) => void): void }
+  readonly uiWorkspace?: WorkspaceNavigation
   get(key: string): unknown
   effect(install: () => (() => void) | undefined, label?: string): () => void
 }
@@ -78,9 +88,7 @@ export function apply(ctx: ClientContext): void {
 
   // Navigation is owned by the Workspace UI, which some compositions omit, so
   // it is resolved lazily rather than declared as a required service.
-  const workspaces = () => ctx.get('uiWorkspace') as
-    | { openWorkspace(workspaceId: string, adopt: (sessionId: string) => void): void }
-    | undefined
+  const workspaces = () => ctx.get('uiWorkspace') as WorkspaceNavigation | undefined
 
   // The workbench adds an editor selection as a composer quote: the Host's own
   // file references carry no line range, while a quote shows the range in its
@@ -115,6 +123,9 @@ export function apply(ctx: ClientContext): void {
     // layout does not mount; while the workbench shows they are re-aimed at its
     // editor. Resolved lazily: the service mounts after this plugin applies.
     () => { installTranscriptFileBridge(() => ctx.get('sidebarRight') as ResourceNavigator | undefined) },
+    // The chat column mirrors the shipped header's new/history/settings, but it
+    // lives inside the workbench: navigation must not eject the user from it.
+    createChatNavigation({ panelId: PANEL_ID, sessions: ctx.sessions, layout: ctx.layout, workspace: workspaces }),
   )
 
   // Declaration comes first: the panel's children table claims

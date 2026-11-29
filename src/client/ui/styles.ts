@@ -926,6 +926,23 @@ body[data-ds-dark-theme] .dc-root {
   font-weight: 600;
   color: var(--dsw-alias-label-secondary, #8a93a3);
 }
+.dc-chat-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The column is narrow, so the header's actions may not shrink the title. */
+.dc-chat-head > .dc-iconbtn { flex: 0 0 auto; }
+.dc-history-wrap { position: relative; display: inline-flex; flex: 0 0 auto; }
+.dc-history { min-width: 276px; max-width: 320px; max-height: 320px; overflow-y: auto; }
+.dc-history-item { height: 28px; }
+.dc-history-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The caption is the widest part of the row, so the time may never wrap. */
+.dc-history-item > .dc-menu-hint { flex: 0 0 auto; white-space: nowrap; }
+.dc-history-running {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-business-primary, #4d6bfe);
+}
+.dc-history-empty { margin: 0; padding: 8px 10px; font-size: 12px; color: var(--dsw-alias-label-tertiary, #5a6373); }
 .dc-chat-body { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 
 .dc-splitter {

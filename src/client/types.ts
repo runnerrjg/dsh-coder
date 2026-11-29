@@ -169,6 +169,12 @@ export interface SessionSummaryLike {
   readonly displayTitle?: string
   readonly retainedBy?: Readonly<Record<string, number>>
   readonly projectionValues?: { readonly workingDirectory?: string }
+  /** Last activity in epoch milliseconds; the history list orders by it. */
+  readonly updatedAt?: number
+  /** A child conversation the history list leaves out. */
+  readonly origin?: string
+  readonly parentId?: string
+  readonly running?: boolean
 }
 
 /** List store snapshot. */
@@ -299,4 +305,10 @@ export interface CoderServices {
    * when the composition has no Sidebar service to observe.
    */
   installTranscriptFileBridge?(): void
+  /** Chat-column navigation: new Session, switch Session, open Settings. */
+  readonly chat: {
+    startSession(): void
+    openSession(sessionId: string): void
+    openSettings(): void
+  }
 }

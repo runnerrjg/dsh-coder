@@ -18,6 +18,12 @@ import type { TerminalHandle } from '../types.ts'
 export interface TerminalTab {
   readonly key: string
   readonly remoteId: string
+  /**
+   * Session that opened this shell. The Host owns PTYs per Session, so every
+   * call for this tab goes through the Session that created it even after the
+   * dock is shared with a newer chat in the same workspace.
+   */
+  readonly sessionId: string
   readonly term: Terminal
   readonly fit: FitAddon
   /** Own container; it is moved between panes instead of re-opening the emulator. */
@@ -46,22 +52,27 @@ export interface DockSnapshot {
   readonly split?: string | undefined
 }
 
-/** One Session's terminal dock, kept for the page lifetime. */
+/** One workspace's terminal dock, kept for the page lifetime. */
 export interface TerminalDock {
-  readonly sessionId: string
+  /**
+   * Workspace root this dock belongs to — or `session:<id>` while that root is
+   * still unknown. Mutated once by {@link dockFor} when the root arrives.
+   */
+  key: string
   /** Live emulators by tab key; the snapshot above carries only what is drawn. */
   readonly live: Map<string, TerminalTab>
   readonly store: Store<DockSnapshot>
   /** Numbering for the fallback captions, so a closed tab's number is not reused. */
   counter: number
-  /** Whether the first terminal of this Session has been opened already. */
+  /** Whether the first terminal of this dock has been opened already. */
   started: boolean
   /**
    * Closes one shell on the Host. Registered while a dock is mounted, because
    * only the component has the runtime; without it a tab can still be dropped
-   * locally, which is what an unmounted dock does.
+   * locally, which is what an unmounted dock does. A tab outlives the Session
+   * that opened it, so the Session travels with the call.
    */
-  closeShell?: (remoteId: string) => void
+  closeShell?: (sessionId: string, remoteId: string) => void
   /** Register a newly created tab; it lands in the split pane when asked. */
   add(tab: TerminalTab, asSplit: boolean): void
   /** Drop one tab from the snapshot, promoting its neighbour when it was active. */
@@ -77,22 +88,102 @@ function emptySnapshot(): DockSnapshot {
   return { tabs: [], active: undefined, split: undefined }
 }
 
-/** Docks by Session id, created on first use and kept until the page reloads. */
+/** Docks by workspace root, created on first use and kept until the page reloads. */
 const docks = new Map<string, TerminalDock>()
 
+/** Which dock each Session was handed, so a revisit finds the same shells. */
+const bySession = new Map<string, TerminalDock>()
+
+/** Prefix of a dock keyed by a Session because its workspace root is unknown. */
+const PLACEHOLDER = 'session:'
+
 /**
- * Terminal dock of one Session.
- * @param sessionId - Session whose shells belong to this dock.
+ * Move a placeholder dock onto its workspace root.
+ *
+ * A Session opened before the workbench resolved its root attaches to a
+ * `session:<id>` dock. Once the root arrives the dock adopts it, so a Session
+ * created later in the same workspace joins these shells instead of opening a
+ * second one — which is what a new chat in code mode used to do.
+ * @param dock - dock handed to a Session.
+ * @param root - workspace root of that Session, empty while unknown.
+ */
+function adoptRoot(dock: TerminalDock, root: string): void {
+  if (root === '' || !dock.key.startsWith(PLACEHOLDER)) return
+  // Another dock already owns this workspace (two roots were resolved in a
+  // different order): keep this one where it is rather than steal the key.
+  if (docks.has(root)) return
+  docks.delete(dock.key)
+  dock.key = root
+  docks.set(root, dock)
+}
+
+/**
+ * Dock the panel was showing last.
+ *
+ * A new chat usually inherits the workspace, and the workbench resolves that
+ * root asynchronously, so the dock it should continue is the one on screen —
+ * unless the new chat names a different root.
+ */
+let lastDock: TerminalDock | undefined
+
+/**
+ * Dock one Session in `root` should continue, if any.
+ * @param root - workspace root of that Session, empty while unknown.
+ * @returns the dock to reuse, or undefined when the Session needs its own.
+ */
+function reusable(root: string): TerminalDock | undefined {
+  const exact = root === '' ? undefined : docks.get(root)
+  if (exact !== undefined) return exact
+  if (lastDock === undefined) return undefined
+  // An unknown root cannot rule the previous dock out; a placeholder dock has no
+  // workspace of its own yet, so `root` becomes its workspace.
+  if (root === '' || lastDock.key.startsWith(PLACEHOLDER)) return lastDock
+  return undefined
+}
+
+/**
+ * Terminal dock of one Session's workspace.
+ *
+ * Terminals belong to the workspace, not to the conversation: a new chat in the
+ * same folder keeps the shells, and another folder gets its own dock.
+ * @param sessionId - Session the dock is shown for; it also opens new shells.
+ * @param root - workspace root, empty while the workbench is still resolving it.
  * @returns the dock, created on first use and reused by every later mount.
  */
-export function dockOf(sessionId: string): TerminalDock {
-  const existing = docks.get(sessionId)
-  if (existing !== undefined) return existing
+export function dockFor(sessionId: string, root: string): TerminalDock {
+  const known = bySession.get(sessionId)
+  if (known !== undefined) {
+    // The root resolved after the dock was picked: a placeholder adopts it, but a
+    // dock of another workspace is the wrong one — the Session was handed the
+    // dock on screen before its own workspace was known.
+    if (root !== '' && !known.key.startsWith(PLACEHOLDER) && known.key !== root) {
+      const own = docks.get(root) ?? createDock(root)
+      bySession.set(sessionId, own)
+      lastDock = own
+      return own
+    }
+    adoptRoot(known, root)
+    lastDock = known
+    return known
+  }
+  const reused = reusable(root)
+  const dock = reused ?? createDock(root === '' ? `${PLACEHOLDER}${sessionId}` : root)
+  adoptRoot(dock, root)
+  bySession.set(sessionId, dock)
+  lastDock = dock
+  return dock
+}
 
+/**
+ * Build one empty dock.
+ * @param key - workspace root, or the placeholder key.
+ * @returns the dock, already registered by its key.
+ */
+function createDock(key: string): TerminalDock {
   const live = new Map<string, TerminalTab>()
   const store = createStore<DockSnapshot>(emptySnapshot())
   const dock: TerminalDock = {
-    sessionId,
+    key,
     live,
     store,
     counter: 0,
@@ -138,28 +229,32 @@ export function dockOf(sessionId: string): TerminalDock {
       store.set({ ...current, split: key })
     },
   }
-  docks.set(sessionId, dock)
+  docks.set(key, dock)
   return dock
 }
 
 /**
- * End every shell of one Session and drop its dock.
+ * End every shell of one dock and forget it.
  *
- * Panel switches never call this — that is the point of the cache. It is here
- * for an explicit teardown (and for tests), and it closes the Host-side shells
- * as well when a mounted dock registered how to.
- * @param sessionId - Session whose dock is being torn down.
+ * Panel switches and Session switches never call this — that is the point of the
+ * cache. It is here for an explicit teardown (and for tests), and it closes the
+ * Host-side shells as well when a mounted dock registered how to.
+ * @param key - dock key, i.e. the workspace root it adopted.
  */
-export function disposeDock(sessionId: string): void {
-  const dock = docks.get(sessionId)
+export function disposeDock(key: string): void {
+  const dock = docks.get(key)
   if (dock === undefined) return
-  docks.delete(sessionId)
+  docks.delete(key)
+  if (lastDock === dock) lastDock = undefined
+  for (const [sessionId, candidate] of bySession) {
+    if (candidate === dock) bySession.delete(sessionId)
+  }
   const closeShell = dock.closeShell
   for (const tab of dock.live.values()) {
     tab.disposed = true
     void tab.handle?.dispose()
     tab.term.dispose()
-    closeShell?.(tab.remoteId)
+    closeShell?.(tab.sessionId, tab.remoteId)
   }
   dock.live.clear()
   dock.store.set(emptySnapshot())

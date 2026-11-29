@@ -14,6 +14,7 @@ import type {
   SessionsLike,
   WorkspaceWatchFrame,
 } from './types.ts'
+import type { ChatNavigation } from './panel/chatNavigation.ts'
 
 /** Host route the plugin registers for writes and metadata. */
 const ROUTE = '/dsh-coder/api'
@@ -178,6 +179,7 @@ export function createServices(
   toggleSidebar: () => void,
   addToChat: (sessionId: string, fragment: ChatFragment) => boolean,
   installTranscriptFileBridge: () => void,
+  chat: ChatNavigation,
 ): CoderServices & { readonly files: FileClient } {
   const files = createFileClient(remote)
   const paths = remote.session
@@ -190,6 +192,7 @@ export function createServices(
     toggleSidebar,
     addToChat,
     installTranscriptFileBridge,
+    chat,
     files,
     async canReveal() {
       if (paths === undefined) return false

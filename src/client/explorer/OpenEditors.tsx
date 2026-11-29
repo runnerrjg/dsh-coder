@@ -3,17 +3,19 @@
  * OpenEditorsView: a collapsible group listing every open tab with its
  * unsaved marker, a close action per row, and a close-all action on the header.
  *
- * Tabs come from the Session's tab store and buffer state from the dirty store,
+ * Tabs come from the workspace's tab store and buffer state from the dirty store,
  * so the section stays in sync with the editor column without prop plumbing.
  */
 import { useState } from 'react'
-import { baseName, dirName, dirtyTabsOf, editorBridgeOf, tabsOf, useStore } from '../store.ts'
+import { baseName, dirName, dirtyTabsOf, editorBridgeOf, editorScopeOf, tabsOf, useStore } from '../store.ts'
 import { FileIcon } from '../ui/FileIcon.tsx'
 import { Icon } from '../ui/Icon.tsx'
 
 /** Props of the Open Editors section. */
 export interface OpenEditorsProps {
   readonly sessionId: string
+  /** Workspace root of the Session, which scopes the tab store. */
+  readonly rootPath: string
 }
 
 /**
@@ -21,10 +23,11 @@ export interface OpenEditorsProps {
  * @param props.sessionId - Session whose tabs are listed.
  * @returns the section, or nothing while no tab is open.
  */
-export function OpenEditors({ sessionId }: OpenEditorsProps) {
-  const tabs = useStore(tabsOf(sessionId))
-  const dirty = useStore(dirtyTabsOf(sessionId))
-  const bridge = useStore(editorBridgeOf(sessionId))
+export function OpenEditors({ sessionId, rootPath }: OpenEditorsProps) {
+  const scope = editorScopeOf(sessionId, rootPath)
+  const tabs = useStore(tabsOf(scope))
+  const dirty = useStore(dirtyTabsOf(scope))
+  const bridge = useStore(editorBridgeOf(scope))
   const [open, setOpen] = useState(true)
   if (tabs.paths.length === 0) return null
 

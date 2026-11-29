@@ -52,7 +52,7 @@ const React = (await import('react')).default
 const { act } = React
 const { createRoot } = await import('react-dom/client')
 const { TerminalPane } = await import(new URL('../.test-build-terminal/terminal/TerminalPane.js', import.meta.url).href)
-const { dockOf, disposeDock } = await import(new URL('../.test-build-terminal/terminal/dock.js', import.meta.url).href)
+const { dockFor, disposeDock } = await import(new URL('../.test-build-terminal/terminal/dock.js', import.meta.url).href)
 // The live mock module the resolution hook hands to the dock.
 const { instances } = await import(new URL('./xterm-mock.mjs', import.meta.url).href)
 
@@ -60,19 +60,21 @@ after(() => rmSync(out, { recursive: true, force: true }))
 
 /**
  * Mount the dock over a stub terminal Remote.
- * @param sessionId - Session whose dock the component should use.
+ * @param sessionId - Session the workbench shows.
+ * @param rootPath - workspace root it shows; the dock is keyed by it.
  * @returns the drivers a test needs.
  */
-function harness(sessionId) {
-  const calls = { create: [], close: [], send: [], dispose: 0 }
+function harness(sessionId, rootPath = `/repo/${sessionId}`) {
+  const calls = { create: [], close: [], send: [], dispose: 0, sessions: [] }
   // One attachment stream per shell; `release` ends it when the dock disposes.
   const handles = []
   const runtime = {
     remote: {
       terminal: {
         environment: async () => ({ ok: true, value: { maxCols: 200, maxRows: 60 } }),
-        create: async (_session, request) => {
+        create: async (session, request) => {
           calls.create.push(request)
+          calls.sessions.push(session)
           return { ok: true, value: { id: request.id, title: '' } }
         },
         close: async (_session, id) => {
@@ -110,6 +112,16 @@ function harness(sessionId) {
   // A panel switch tears the workbench down and builds a new one, so each
   // render gets its own root, the way the host slot would.
   let reactRoot
+  let shownRoot = rootPath
+  const element = () => React.createElement(TerminalPane, {
+    runtime,
+    sessionId,
+    rootPath: shownRoot,
+    height: 200,
+    cwd: undefined,
+    onError: message => { throw new Error(message) },
+    onClose: () => {},
+  })
   return {
     calls,
     handles,
@@ -119,16 +131,15 @@ function harness(sessionId) {
       container.replaceChildren()
       reactRoot = createRoot(container)
       const root = reactRoot
-      await act(async () => {
-        root.render(React.createElement(TerminalPane, {
-          runtime,
-          sessionId,
-          height: 200,
-          cwd: undefined,
-          onError: message => { throw new Error(message) },
-          onClose: () => {},
-        }))
-      })
+      await act(async () => { root.render(element()) })
+      await flush()
+    },
+    /** Re-render with the workspace root the workbench resolved meanwhile. */
+    async resolveRoot(next) {
+      shownRoot = next
+      const root = reactRoot
+      assert.ok(root !== undefined, 'a mounted dock is needed to resolve a root')
+      await act(async () => { root.render(element()) })
       await flush()
     },
     async unmount() {
@@ -166,7 +177,102 @@ test('a panel switch keeps the shell attached instead of starting a new one', as
   assert.ok(term.refreshed > 0, 'the re-attached emulator repaints from its buffer')
 
   await h.unmount()
-  disposeDock(session)
+  disposeDock(`/repo/${session}`)
+})
+
+test('a new chat in the same workspace reuses the shells', async () => {
+  const before = instances.length
+  const first = harness('chat-one', '/repo/shared')
+  await first.render()
+  assert.equal(first.calls.create.length, 1)
+  const term = instances.at(-1)
+  await first.unmount()
+
+  // What 新建会话 does: a new Session, same folder. The dock belongs to the
+  // folder, so the shell — and its scrollback — must survive the switch.
+  const second = harness('chat-two', '/repo/shared')
+  await second.render()
+  assert.equal(second.calls.create.length, 0, 'the new chat does not open a second shell')
+  assert.equal(instances.length - before, 1, 'the same emulator is shown again')
+  assert.match(term.written, /prompt\$ /, 'its scrollback came along')
+  assert.equal(second.container.querySelectorAll('.dc-terminal-tab').length, 1)
+  assert.ok(second.container.querySelector('.dc-term-xterm') !== null)
+
+  // A shell opened from the new chat is owned by it, while the shared one keeps
+  // the Session that started it.
+  second.calls.sessions.length = 0
+  const add = second.container.querySelector('button[aria-label="新建终端"]')
+  assert.ok(add, 'the dock offers a new terminal')
+  await act(async () => { add.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+  await second.flush()
+  assert.deepEqual(second.calls.sessions, ['chat-two'], 'the asking Session owns the new shell')
+  assert.equal(second.container.querySelectorAll('.dc-terminal-tab').length, 2)
+
+  await second.unmount()
+  disposeDock('/repo/shared')
+})
+
+test('another workspace gets its own dock', async () => {
+  const first = harness('term-a', '/repo/a')
+  await first.render()
+  const termA = instances.at(-1)
+  await first.unmount()
+
+  const second = harness('term-b', '/repo/b')
+  await second.render()
+  const termB = instances.at(-1)
+  assert.notEqual(termA, termB, 'a different folder opens its own emulator')
+  assert.equal(second.calls.create.length, 1)
+  assert.equal(termA.disposed, false, 'the first workspace keeps its shell while away')
+
+  assert.equal(dockFor('term-a', '/repo/a').live.size, 1, 'each workspace remembers its own tabs')
+  assert.equal(dockFor('term-b', '/repo/b').live.size, 1)
+
+  await second.unmount()
+  disposeDock('/repo/a')
+  disposeDock('/repo/b')
+})
+
+test('a workspace root arriving later keeps the shells and re-homes the dock', async () => {
+  // The workbench may open before it resolved the root; the dock starts keyed by
+  // the Session, then adopts the root so a new chat in that folder joins it.
+  const first = harness('late-one', '')
+  await first.render()
+  assert.equal(first.calls.create.length, 1)
+  const term = instances.at(-1)
+  await first.resolveRoot('/repo/late')
+  assert.equal(first.calls.create.length, 1, 'resolving the root does not open another shell')
+  assert.ok(first.container.querySelector('.dc-term-xterm') !== null, 'the shell stays on screen')
+  await first.unmount()
+
+  const second = harness('late-two', '/repo/late')
+  await second.render()
+  assert.equal(second.calls.create.length, 0, 'the shell from before the root was known is still the workspace shell')
+  assert.match(term.written, /prompt\$ /)
+
+  await second.unmount()
+  disposeDock('/repo/late')
+})
+
+test('a root that resolves to another workspace hands the chat its own dock', async () => {
+  const other = harness('chat-a', '/repo/one')
+  await other.render()
+  const termOne = instances.at(-1)
+  await other.unmount()
+
+  // Root unknown at mount, so the dock on screen is borrowed; the root then
+  // turns out to belong to a different workspace.
+  const fresh = harness('chat-b', '')
+  await fresh.render()
+  assert.equal(fresh.calls.create.length, 0, 'an unknown root continues what is on screen')
+  await fresh.resolveRoot('/repo/two')
+  assert.equal(fresh.calls.create.length, 1, 'a different workspace opens its own shell')
+  assert.notEqual(instances.at(-1), termOne)
+  assert.equal(termOne.disposed, false, 'the first workspace keeps its shell')
+
+  await fresh.unmount()
+  disposeDock('/repo/one')
+  disposeDock('/repo/two')
 })
 
 test('closing a tab ends its shell, and the next visit starts clean', async () => {
@@ -186,26 +292,5 @@ test('closing a tab ends its shell, and the next visit starts clean', async () =
   assert.ok(h.container.querySelector('.dc-terminal-empty'), 'the empty state explains what to do')
 
   await h.unmount()
-  disposeDock(session)
-})
-
-test('a different session gets its own dock', async () => {
-  const first = harness('term-a')
-  await first.render()
-  const termA = instances.at(-1)
-  await first.unmount()
-
-  const second = harness('term-b')
-  await second.render()
-  const termB = instances.at(-1)
-  assert.notEqual(termA, termB, 'a second session opens its own emulator')
-  assert.equal(second.calls.create.length, 1)
-  assert.equal(termA.disposed, false, 'the first session keeps its shell while away')
-
-  assert.equal(dockOf('term-a').live.size, 1, 'each session remembers its own tabs')
-  assert.equal(dockOf('term-b').live.size, 1)
-
-  await second.unmount()
-  disposeDock('term-a')
-  disposeDock('term-b')
+  disposeDock(`/repo/${session}`)
 })

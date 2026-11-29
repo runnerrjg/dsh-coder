@@ -97,36 +97,99 @@ export function useStore<T>(store: Store<T>): T {
 /** Layout store shared by every Session; geometry is a product preference. */
 export const layoutStore = createStore<LayoutState>(LAYOUT_DEFAULTS, 'dsh-coder.layout.v1')
 
-/** One tab store per Session, created on demand and kept for the page lifetime. */
+/** Prefix of an editor scope keyed by a Session because its workspace is unknown. */
+const SESSION_SCOPE = 'session:'
+
+/** Editor scope adopted by each Session, so a revisit finds the same column. */
+const scopes = new Map<string, string>()
+
+/**
+ * Storage scope of one Session's editor column.
+ *
+ * Tabs belong to the workspace, not to the conversation: opening a file in one
+ * chat and starting another in the same folder keeps the editor as it was. A
+ * Session whose workspace is not resolved yet gets a key of its own, and hands
+ * its state over to the workspace once the root arrives.
+ * @param sessionId - Session the column is shown for.
+ * @param root - workspace root, empty while unknown.
+ * @returns the key every editor store is addressed by.
+ */
+export function editorScopeOf(sessionId: string, root: string): string {
+  const known = scopes.get(sessionId)
+  if (known !== undefined) {
+    if (root === '' || known === root) return known
+    // A root that arrived after the column opened: a placeholder hands its tabs
+    // to the workspace; a column of another workspace is replaced outright, so
+    // that workspace keeps its own tabs.
+    if (known.startsWith(SESSION_SCOPE)) promoteScope(known, root)
+    scopes.set(sessionId, root)
+    return root
+  }
+  const scope = root === '' ? `${SESSION_SCOPE}${sessionId}` : root
+  scopes.set(sessionId, scope)
+  return scope
+}
+
+/** One tab store per workspace scope, created on demand and kept for the page. */
 const tabStores = new Map<string, Store<TabState>>()
 
 /**
- * Tab preference store for one Session.
- * @param sessionId - Session whose tabs are remembered.
+ * Tab preference store of one editor scope.
+ * @param scope - key from {@link editorScopeOf}.
  * @returns the store, created on first use.
  */
-export function tabsOf(sessionId: string): Store<TabState> {
-  const existing = tabStores.get(sessionId)
+export function tabsOf(scope: string): Store<TabState> {
+  const existing = tabStores.get(scope)
   if (existing !== undefined) return existing
-  const store = createStore<TabState>({ paths: [], active: undefined }, `dsh-coder.tabs.v1.${sessionId}`)
-  tabStores.set(sessionId, store)
+  const store = createStore<TabState>({ paths: [], active: undefined }, `dsh-coder.tabs.v1.${scope}`)
+  tabStores.set(scope, store)
   return store
 }
 
-/** One Session's unsaved paths; in memory only, since it mirrors live buffers. */
+/** One scope's unsaved paths; in memory only, since it mirrors live buffers. */
 const dirtyStores = new Map<string, Store<ReadonlySet<string>>>()
 
 /**
- * Dirty-file store for one Session.
- * @param sessionId - Session whose buffers are being edited.
+ * Dirty-file store of one editor scope.
+ * @param scope - key from {@link editorScopeOf}.
  * @returns the store, created on first use.
  */
-export function dirtyTabsOf(sessionId: string): Store<ReadonlySet<string>> {
-  const existing = dirtyStores.get(sessionId)
+export function dirtyTabsOf(scope: string): Store<ReadonlySet<string>> {
+  const existing = dirtyStores.get(scope)
   if (existing !== undefined) return existing
   const store = createStore<ReadonlySet<string>>(new Set())
-  dirtyStores.set(sessionId, store)
+  dirtyStores.set(scope, store)
   return store
+}
+
+/**
+ * Hand one placeholder scope's editor state to its workspace key.
+ *
+ * A placeholder exists only while the root is unknown, so its state is what was
+ * opened in that window; the workspace keeps it unless it already has tabs of
+ * its own.
+ * @param from - placeholder key (`session:<id>`).
+ * @param to - workspace root that just resolved.
+ */
+function promoteScope(from: string, to: string): void {
+  const tabs = tabStores.get(from)
+  if (tabs !== undefined) {
+    tabStores.delete(from)
+    const target = tabsOf(to)
+    if (target.getSnapshot().paths.length === 0) target.set(tabs.getSnapshot())
+    globalThis.localStorage?.removeItem(`dsh-coder.tabs.v1.${from}`)
+  }
+  const dirty = dirtyStores.get(from)
+  if (dirty !== undefined) {
+    dirtyStores.delete(from)
+    const target = dirtyTabsOf(to)
+    if (target.getSnapshot().size === 0) target.set(dirty.getSnapshot())
+  }
+  const bridge = bridgeStores.get(from)
+  if (bridge !== undefined) {
+    bridgeStores.delete(from)
+    if (bridgeStores.get(to) === undefined) bridgeStores.set(to, bridge)
+  }
 }
 
 /** Editor-side operations the Open Editors section can request. */
@@ -135,30 +198,30 @@ export interface EditorBridge {
   open(path: string): void
   /** Close one tab and drop its buffer. */
   close(path: string): void
-  /** Close every tab of the Session. */
+  /** Close every tab of the workspace. */
   closeAll(): void
 }
 
-/** Live editor faces, one store per Session so late mounts wake subscribers. */
+/** Live editor faces, one store per editor scope so late mounts wake subscribers. */
 const bridgeStores = new Map<string, Store<EditorBridge | undefined>>()
 
-/** Shared store of one Session's editor face. */
-function bridgeStoreOf(sessionId: string): Store<EditorBridge | undefined> {
-  const existing = bridgeStores.get(sessionId)
+/** Shared store of one scope's editor face. */
+function bridgeStoreOf(scope: string): Store<EditorBridge | undefined> {
+  const existing = bridgeStores.get(scope)
   if (existing !== undefined) return existing
   const store = createStore<EditorBridge | undefined>(undefined)
-  bridgeStores.set(sessionId, store)
+  bridgeStores.set(scope, store)
   return store
 }
 
 /**
- * Publish the mounted editor column for one Session.
- * @param sessionId - Session whose editor is mounted.
+ * Publish the mounted editor column of one workspace scope.
+ * @param scope - key from {@link editorScopeOf}.
  * @param bridge - the operations Open Editors may request.
  * @returns a disposer that only removes this bridge.
  */
-export function provideEditorBridge(sessionId: string, bridge: EditorBridge): () => void {
-  const store = bridgeStoreOf(sessionId)
+export function provideEditorBridge(scope: string, bridge: EditorBridge): () => void {
+  const store = bridgeStoreOf(scope)
   store.set(bridge)
   return () => {
     if (store.getSnapshot() === bridge) store.set(undefined)
@@ -166,12 +229,12 @@ export function provideEditorBridge(sessionId: string, bridge: EditorBridge): ()
 }
 
 /**
- * Subscribe to the mounted editor column of one Session.
- * @param sessionId - Session to look up.
+ * Subscribe to the mounted editor column of one workspace scope.
+ * @param scope - key from {@link editorScopeOf}.
  * @returns a store that is undefined while no editor is mounted.
  */
-export function editorBridgeOf(sessionId: string): Store<EditorBridge | undefined> {
-  return bridgeStoreOf(sessionId)
+export function editorBridgeOf(scope: string): Store<EditorBridge | undefined> {
+  return bridgeStoreOf(scope)
 }
 
 /** How the mounted workbench opens one transcript file link, by Session. */
