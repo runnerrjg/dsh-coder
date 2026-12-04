@@ -6,6 +6,7 @@
  * shipping Remotes do not expose: session-scoped file writes.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { isAbsolute, normalize, relative, sep } from 'node:path'
 import {
   CoderFileError,
   copyPath,
@@ -20,6 +21,10 @@ import {
   writeFile,
   type CoderFilesConfig,
 } from './host/files.ts'
+import { gitStatus } from './host/vcs.ts'
+import { diffStats, revertPaths } from './host/changes.ts'
+import { AgentChangeTracker, countFileLines } from './host/agentChanges.ts'
+import type { AgentChangeKind } from './host/agentChanges.ts'
 
 /** Cordis plugin name, matching the inserted Loader row. */
 export const name = 'dsh-coder'
@@ -64,6 +69,8 @@ interface SessionProjectionCacheService {
 interface HostContext {
   get(key: string): unknown
   effect(install: () => (() => void) | undefined, label?: string): () => void
+  /** Event bus; absent on a stripped context, which then records no agent writes. */
+  on?(event: string, listener: (...args: any[]) => unknown): () => void
 }
 
 /** The slice of the Web server service this plugin registers on. */
@@ -85,6 +92,7 @@ interface CoderRequest {
   dst?: unknown
   text?: unknown
   expectedVersion?: unknown
+  paths?: unknown
 }
 
 /** Largest request body accepted, in bytes. */
@@ -172,6 +180,78 @@ export function apply(ctx: HostContext, config: Partial<CoderFilesConfig> = {}):
     throw new CoderFileError('not-found', `Session ${sessionId} has no workspace`)
   }
 
+  // ───── Agent file mutations ─────
+  // The change list shows what the agent wrote, not what the folder happens to
+  // contain. File tools announce their target before mutating it; the actor of
+  // that intent is the tool execution, which carries the Session. Recording
+  // those intents needs no Git and covers projects outside a repository.
+  const tracker = new AgentChangeTracker()
+  const actors = new WeakMap<object, string>()
+
+  /** Absolute path of one filesystem intent target. */
+  const intentPath = (target: unknown): string | undefined => {
+    try {
+      // Looked up per intent: the filesystem service may mount after this
+      // plugin does, and a missing one simply records nothing.
+      const fsService = ctx.get('fs') as { processPath?: (target: unknown) => string } | undefined
+      const path = fsService?.processPath?.(target)
+      return nonEmpty(path) ? path : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Build the handler for one kind of mutation, counting both sides. */
+  const onIntent = (mode: 'write' | 'delete') => async (
+    target: unknown,
+    actor: unknown,
+    next: () => Promise<unknown>,
+  ): Promise<unknown> => {
+    const sessionId = actor !== null && typeof actor === 'object' ? actors.get(actor) : undefined
+    const absolute = sessionId === undefined ? undefined : intentPath(target)
+    // Counted before the write, so an existing file keeps its baseline lines.
+    const before = absolute === undefined ? undefined : await countFileLines(absolute)
+    const result = await next()
+    if (sessionId !== undefined && absolute !== undefined) {
+      const kind: AgentChangeKind = mode === 'delete'
+        ? 'deleted'
+        : before === undefined ? 'added' : 'modified'
+      const after = mode === 'delete' ? undefined : await countFileLines(absolute)
+      tracker.record(sessionId, absolute, kind, before, after)
+    }
+    return result
+  }
+
+  const listeners: (() => void)[] = []
+  if (ctx.on !== undefined) {
+    listeners.push(ctx.on('tools/pre-execute', async (exec: unknown, next: () => Promise<unknown>) => {
+      const session = (exec as { agent?: { session?: { id?: unknown } } } | undefined)?.agent?.session
+      if (exec !== null && typeof exec === 'object' && typeof session?.id === 'string') {
+        actors.set(exec, session.id)
+      }
+      return next()
+    }))
+    listeners.push(ctx.on('fs/write-intent', onIntent('write')))
+    listeners.push(ctx.on('fs/edit-intent', onIntent('write')))
+    listeners.push(ctx.on('fs/delete-intent', onIntent('delete')))
+    listeners.push(ctx.on('session/disposed', (session: unknown) => {
+      const id = (session as { id?: unknown } | undefined)?.id
+      if (typeof id === 'string') tracker.forget(id)
+    }))
+    ctx.effect(() => () => { for (const off of listeners) off() }, 'dsh-coder: agent file tracking')
+  }
+
+  /** Workspace-relative form of an absolute path, when it stays inside the root. */
+  const relativeTo = (root: string, absolute: string): string | undefined => {
+    try {
+      const rel = relative(normalize(root), normalize(absolute))
+      if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return undefined
+      return rel.split(sep).join('/')
+    } catch {
+      return undefined
+    }
+  }
+
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (req.method !== 'POST') {
       res.setHeader('allow', 'POST')
@@ -240,6 +320,43 @@ export function apply(ctx: HostContext, config: Partial<CoderFilesConfig> = {}):
           const dst = requiredString(body.dst, 'dst')
           await copyPath(root, src, dst, limits)
           respond(res, 200, { ok: true, value: {} })
+          return
+        }
+        case 'vcs': {
+          // Baseline probe: whether this workspace has a commit to revert to.
+          respond(res, 200, { ok: true, value: await gitStatus(root) })
+          return
+        }
+        case 'agentchanges': {
+          // What the agent's file tools wrote in this Session. Paths outside
+          // the workspace stay absolute, the same way the official summary
+          // labels them.
+          const files = tracker.list(sessionId).map((file) => {
+            const path = relativeTo(root, file.path)
+            return {
+              path: path ?? file.path,
+              absolute: path === undefined,
+              kind: file.kind,
+              before: file.before,
+              after: file.after,
+            }
+          })
+          respond(res, 200, { ok: true, value: { files } })
+          return
+        }
+        case 'diffstat': {
+          const paths = Array.isArray(body.paths)
+            ? body.paths.filter((value): value is string => typeof value === 'string' && value !== '')
+            : []
+          respond(res, 200, { ok: true, value: await diffStats(root, paths) })
+          return
+        }
+        case 'revert': {
+          const paths = Array.isArray(body.paths)
+            ? body.paths.filter((value): value is string => typeof value === 'string' && value !== '')
+            : []
+          if (paths.length === 0) throw new CoderFileError('bad-request', 'paths must name at least one file')
+          respond(res, 200, { ok: true, value: { reverted: await revertPaths(root, paths) } })
           return
         }
         default: {

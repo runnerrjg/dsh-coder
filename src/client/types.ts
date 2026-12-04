@@ -207,6 +207,12 @@ export interface ChatFragment {
    * than a range of one file; the line range is then meaningless.
    */
   readonly kind?: 'directory' | undefined
+  /**
+   * `reference` when the composer should receive only the path as an `@`
+   * chip (a whole file or folder); absent for an editor selection whose code
+   * travels with the message.
+   */
+  readonly mode?: 'reference' | undefined
 }
 
 /** Composer quote display the host renders as a reference chip. */
@@ -217,10 +223,26 @@ export interface QuoteSummaryLike {
   readonly body: string
 }
 
+/** One structured `@path` chip the composer inserts as an inline reference. */
+export interface ComposerReferenceLike {
+  readonly source: string
+  /** Mention text the prompt carries, e.g. `@src/main.ts` or `@"dir with space/"`. */
+  readonly ref: string
+  /** Short chip text: the file or folder name. */
+  readonly label: string
+  readonly appearance?: 'session' | 'file' | 'folder' | undefined
+  /** Text form of the same mention, kept in draft coordinates. */
+  readonly clipboardText: string
+}
+
 /** Per-Session compose face; only the fragment path of it is used here. */
 export interface SessionInputLike {
   insertQuote(text: string, summary?: QuoteSummaryLike): boolean
   focus(): void
+  /** Insert structured `@path` chips; absent on older clients. */
+  addReferences?(references: readonly ComposerReferenceLike[]): boolean
+  /** Whether {@link addReferences} can edit the draft right now. */
+  canInsertReferences?(): boolean
 }
 
 /** Conversation service as reached from one Session scope. */

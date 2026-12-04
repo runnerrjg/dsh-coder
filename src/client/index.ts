@@ -15,9 +15,10 @@ import { CodeEntryButton } from './panel/CodeEntryButton.tsx'
 import type { CodeEntryInjected } from './panel/CodeEntryButton.tsx'
 import { CodeModePanel } from './panel/CodeModePanel.tsx'
 import { CoderWorkspace } from './panel/CoderWorkspace.tsx'
+import { ChangeList } from './chat/ChangeList.tsx'
 import { ShellCodeEntry } from './panel/ShellCodeEntry.tsx'
 import type { ShellCodeEntryInjected } from './panel/ShellCodeEntry.tsx'
-import { fragmentLabel, fragmentQuote, fragmentRange } from './editor/fragment.ts'
+import { fragmentLabel, fragmentMention, fragmentQuote, fragmentRange } from './editor/fragment.ts'
 import { installTranscriptFileBridge, type ResourceNavigator } from './panel/transcriptLinks.ts'
 import { createChatNavigation } from './panel/chatNavigation.ts'
 import { createServices } from './services.ts'
@@ -90,21 +91,43 @@ export function apply(ctx: ClientContext): void {
   // it is resolved lazily rather than declared as a required service.
   const workspaces = () => ctx.get('uiWorkspace') as WorkspaceNavigation | undefined
 
-  // The workbench adds an editor selection as a composer quote: the Host's own
-  // file references carry no line range, while a quote shows the range in its
-  // chip and sends the selected code along with the message.
+  // "Add to conversation" inserts a structured `@path` chip: a file glyph and
+  // the file name, the way a reference looks in an IDE composer. The mention is
+  // only a path — the model reads the file with its own tools — so nothing is
+  // pasted into the input and the chip stays one short line.
   const addToChat = (sessionId: string, fragment: ChatFragment): boolean => {
     const scope = ctx.sessions.scope?.(sessionId)
     if (scope === undefined) return false
     const conversation = scope.get('conversation') as ConversationServiceLike | undefined
     if (conversation === undefined) return false
     const input = conversation.input.for(scope)
+
+    const mention = fragmentMention(fragment)
+    if (fragment.mode === 'reference' && mention !== undefined && input.addReferences !== undefined
+      && (input.canInsertReferences?.() ?? true)) {
+      const accepted = input.addReferences([{
+        source: 'reference',
+        ref: mention,
+        label: fragmentLabel(fragment),
+        appearance: fragment.kind === 'directory' ? 'folder' : 'file',
+        clipboardText: mention,
+      }])
+      if (accepted) {
+        input.focus()
+        return true
+      }
+    }
+
+    // Older clients have no reference chips: fall back to a quote whose chip is
+    // still one short line, with the code travelling in the quote body.
     const accepted = input.insertQuote(fragmentQuote(fragment), {
       label: fragmentLabel(fragment),
       title: fragment.path,
-      // A folder has no line range, so its chip carries only the folder name.
-      ...(fragment.kind === 'directory' ? {} : { detail: fragmentRange(fragment) }),
-      body: fragment.text,
+      // Only a real selection has a line range: a folder has none, and a whole
+      // path reference is spelled with a placeholder `1-1` the popover must not
+      // show as a lone "1".
+      ...(fragment.kind === 'directory' || fragment.mode === 'reference' ? {} : { detail: fragmentRange(fragment) }),
+      body: '',
     })
     if (!accepted) return false
     input.focus()
@@ -158,6 +181,24 @@ export function apply(ctx: ClientContext): void {
       order: 40,
       inject: (): CodeEntryInjected => ({ openCodeMode }),
     }, CodeEntryButton as unknown as (props: never) => ReactNode)
+  })
+
+  // The change list sits in the composer's dock: full-width entries directly
+  // above the input. It subscribes to the layout so it only appears while the
+  // code workbench is the selected panel, never in the plain conversation.
+  ctx.slots.inject('conversation.input.dock', function* () {
+    yield ctx.slots.register({
+      name: 'conversation.input.dock',
+      id: `${PANEL_ID}.changes`,
+      // Between the todo strip and the queued submissions.
+      order: 10,
+      inject: (sessionId: string) => ({
+        runtime,
+        sessionId,
+        activePanel: ctx.layout.panelInfo,
+        panelId: PANEL_ID,
+      }),
+    }, ChangeList as unknown as (props: never) => ReactNode)
   })
 
   // A blank Session hides its title row's utilities, and global panels (plugin

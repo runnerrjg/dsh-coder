@@ -7,9 +7,20 @@
  * so the section stays in sync with the editor column without prop plumbing.
  */
 import { useState } from 'react'
-import { baseName, dirName, dirtyTabsOf, editorBridgeOf, editorScopeOf, tabsOf, useStore } from '../store.ts'
+import { baseName, changesOf, dirName, dirtyTabsOf, editorBridgeOf, editorScopeOf, tabsOf, useStore } from '../store.ts'
+import type { FileChangeKind } from '../store.ts'
 import { FileIcon } from '../ui/FileIcon.tsx'
 import { Icon } from '../ui/Icon.tsx'
+
+/** Status letter of one decoration. */
+const CHANGE_LETTER: Record<FileChangeKind, string> = { added: 'A', modified: 'M', deleted: 'D' }
+
+/** Tooltip of one decoration. */
+const CHANGE_LABEL: Record<FileChangeKind, string> = {
+  added: '新增（未提交）',
+  modified: '已修改（未提交）',
+  deleted: '已删除（未提交）',
+}
 
 /** Props of the Open Editors section. */
 export interface OpenEditorsProps {
@@ -27,6 +38,7 @@ export function OpenEditors({ sessionId, rootPath }: OpenEditorsProps) {
   const scope = editorScopeOf(sessionId, rootPath)
   const tabs = useStore(tabsOf(scope))
   const dirty = useStore(dirtyTabsOf(scope))
+  const changes = useStore(changesOf(scope))
   const bridge = useStore(editorBridgeOf(scope))
   const [open, setOpen] = useState(true)
   if (tabs.paths.length === 0) return null
@@ -59,6 +71,7 @@ export function OpenEditors({ sessionId, rootPath }: OpenEditorsProps) {
         <div className="dc-section-body" role="group">
           {tabs.paths.map((path) => {
             const directory = dirName(path)
+            const change = changes.get(path)
             return (
               <div
                 key={path}
@@ -78,8 +91,13 @@ export function OpenEditors({ sessionId, rootPath }: OpenEditorsProps) {
               >
                 <span className="dc-twistie" />
                 <FileIcon name={baseName(path)} kind="file" />
-                <span className="dc-row-name">{baseName(path)}</span>
+                <span className="dc-row-name" data-change={change}>{baseName(path)}</span>
                 {directory !== '' && <span className="dc-row-desc">{directory}</span>}
+                {change !== undefined && (
+                  <span className="dc-row-change" data-kind={change} aria-label={CHANGE_LABEL[change]} title={CHANGE_LABEL[change]}>
+                    {CHANGE_LETTER[change]}
+                  </span>
+                )}
                 {dirty.has(path) && <span className="dc-row-dot" aria-label="未保存" />}
                 <button
                   type="button"

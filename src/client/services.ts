@@ -15,6 +15,9 @@ import type {
   WorkspaceWatchFrame,
 } from './types.ts'
 import type { ChatNavigation } from './panel/chatNavigation.ts'
+import type { FileChangeKind } from './store.ts'
+
+export type { FileChangeKind } from './store.ts'
 
 /** Host route the plugin registers for writes and metadata. */
 const ROUTE = '/dsh-coder/api'
@@ -77,6 +80,32 @@ export interface LoadedMedia {
   readonly bytes: number
 }
 
+/** One file's line delta against its baseline. */
+export interface ChangedFileStat {
+  readonly added: number
+  readonly deleted: number
+  readonly binary?: boolean
+}
+
+/** Working-tree state of one workspace, as the explorer decorates it. */
+export interface WorkspaceVcsStatus {
+  /** False when the workspace is not inside a Git work tree. */
+  readonly repository: boolean
+  /** Workspace-relative paths carrying a change. */
+  readonly changes: Readonly<Record<string, FileChangeKind>>
+}
+
+/** One file the agent's file tools wrote in a Session. */
+export interface AgentChangedFile {
+  /** Workspace-relative path, or an absolute one for a file outside it. */
+  readonly path: string
+  readonly kind: FileChangeKind
+  /** Lines before the Session's first mutation; absent when the file is new. */
+  readonly before?: number
+  /** Lines after the latest mutation; absent when the file no longer exists. */
+  readonly after?: number
+}
+
 /** File operations the workbench components share. */
 export interface FileClient {
   root(sessionId: string): Promise<string>
@@ -92,6 +121,14 @@ export interface FileClient {
   rename(sessionId: string, src: string, dst: string): Promise<void>
   copy(sessionId: string, src: string, dst: string): Promise<void>
   watch(sessionId: string, path: string, onChange: (frame: WorkspaceWatchFrame) => void): () => void
+  /** Git baseline of the workspace; absent when the Host predates it. */
+  vcs?(sessionId: string, signal?: AbortSignal): Promise<WorkspaceVcsStatus>
+  /** Paths the agent's file tools wrote in this Session; absent on an older Host. */
+  agentChanges?(sessionId: string, signal?: AbortSignal): Promise<readonly AgentChangedFile[]>
+  /** Line deltas of the named files; absent when the Host predates it. */
+  diffStat?(sessionId: string, paths: readonly string[], signal?: AbortSignal): Promise<Readonly<Record<string, ChangedFileStat>>>
+  /** Restore the named files to their baseline; absent when the Host predates it. */
+  revert?(sessionId: string, paths: readonly string[], signal?: AbortSignal): Promise<readonly string[]>
 }
 
 /** Build the file client over the Remote face and the Host route. */
@@ -142,6 +179,21 @@ export function createFileClient(remote: CoderRemote): FileClient {
     },
     async copy(sessionId, src, dst) {
       await callHost({ op: 'copy', sessionId, src, dst })
+    },
+    async vcs(sessionId, signal) {
+      const value = await callHost<WorkspaceVcsStatus>({ op: 'vcs', sessionId }, signal)
+      return { repository: value.repository, changes: value.changes }
+    },
+    async agentChanges(sessionId, signal) {
+      const value = await callHost<{ files: readonly AgentChangedFile[] }>({ op: 'agentchanges', sessionId }, signal)
+      return value.files
+    },
+    async diffStat(sessionId, paths, signal) {
+      return callHost<Readonly<Record<string, ChangedFileStat>>>({ op: 'diffstat', sessionId, paths }, signal)
+    },
+    async revert(sessionId, paths, signal) {
+      const value = await callHost<{ reverted: readonly string[] }>({ op: 'revert', sessionId, paths }, signal)
+      return value.reverted
     },
     watch(sessionId, path, onChange) {
       const stream = remote.$stream<WorkspaceWatchFrame>({

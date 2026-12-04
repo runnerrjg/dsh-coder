@@ -346,6 +346,23 @@ body[data-ds-dark-theme] .dc-root {
   border-radius: 50%;
   background: var(--dsw-alias-state-warn-primary, #f0883e);
 }
+/* Working-tree decoration, the way VS Code colors a changed file: green for a
+   path the baseline never had, yellow for an edited one, red for a deletion. */
+.dc-row-name[data-change="added"] { color: var(--dsw-alias-state-success-primary, #73c991); }
+.dc-row-name[data-change="modified"] { color: var(--dsw-alias-state-warn-primary, #e2c08d); }
+.dc-row-name[data-change="deleted"] { color: var(--dsw-alias-state-error-primary, #c74e39); }
+/* Trailing status letter, in the same color as the name it belongs to. */
+.dc-row-change {
+  flex: 0 0 auto;
+  width: 14px;
+  text-align: center;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+}
+.dc-row-change[data-kind="added"] { color: var(--dsw-alias-state-success-primary, #73c991); }
+.dc-row-change[data-kind="modified"] { color: var(--dsw-alias-state-warn-primary, #e2c08d); }
+.dc-row-change[data-kind="deleted"] { color: var(--dsw-alias-state-error-primary, #c74e39); }
 /* Match count a filtered directory carries. */
 .dc-badge {
   flex: 0 0 auto;
@@ -657,6 +674,14 @@ body[data-ds-dark-theme] .dc-root {
   border-color: var(--dsw-alias-border-l2, #262b33);
 }
 .dc-tab-name { overflow: hidden; text-overflow: ellipsis; }
+/* The tab strip mirrors the explorer: a changed file keeps its color even
+   when the tab is the active one. */
+.dc-tab[data-change="added"] .dc-tab-name { color: var(--dsw-alias-state-success-primary, #73c991); }
+.dc-tab[data-change="modified"] .dc-tab-name { color: var(--dsw-alias-state-warn-primary, #e2c08d); }
+.dc-tab[data-change="deleted"] .dc-tab-name {
+  color: var(--dsw-alias-state-error-primary, #c74e39);
+  text-decoration: line-through;
+}
 .dc-tab-dirty { width: 6px; height: 6px; border-radius: 50%; background: var(--dsw-alias-state-business-primary, #4d6bfe); }
 /* An agent write waiting for review: distinct from an unsaved user edit. */
 .dc-tab-review { width: 6px; height: 6px; border-radius: 50%; background: var(--dsw-alias-state-warn-primary, #f0883e); }
@@ -944,6 +969,144 @@ body[data-ds-dark-theme] .dc-root {
 }
 .dc-history-empty { margin: 0; padding: 8px 10px; font-size: 12px; color: var(--dsw-alias-label-tertiary, #5a6373); }
 .dc-chat-body { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+
+/* Working-tree summary docked above the composer, shaped like a review strip:
+   a folding count header with the accept / revert / review actions, then one
+   row per changed file with its line delta. */
+.dc-changes {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  /* Clear of the composer card it docks above. */
+  margin-bottom: 8px;
+  border: 1px solid var(--dsw-alias-border-l2, #262b33);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-2, #161a20);
+  overflow: hidden;
+  font-size: 12px;
+}
+.dc-changes-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  color: var(--dsw-alias-label-secondary, #8a93a3);
+}
+.dc-changes-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.dc-changes-count { flex: 0 0 auto; font-weight: 600; white-space: nowrap; }
+.dc-changes-checkpoint {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.dc-changes-action {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--dsw-alias-border-l2, #262b33);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #8a93a3);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .dc-changes-action:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
+.dc-changes-action[data-kind="keep"] {
+  border-color: transparent;
+  background: var(--dsw-alias-state-success-primary, #2ea043);
+  color: #ffffff;
+  font-weight: 600;
+}
+.dc-changes-action[data-kind="revert"][data-confirming="true"] {
+  border-color: var(--dsw-alias-state-error-primary, #f85149);
+  color: var(--dsw-alias-state-error-primary, #f85149);
+}
+.dc-changes-action:disabled { opacity: 0.5; cursor: default; }
+.dc-changes-list {
+  margin: 0;
+  padding: 2px 4px 6px;
+  list-style: none;
+  max-height: 250px;
+  overflow-y: auto;
+}
+.dc-changes-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .dc-changes-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
+.dc-changes-row > svg { flex: 0 0 auto; }
+.dc-changes-name {
+  flex: 0 0 auto;
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dc-changes-name[data-change="added"] { color: var(--dsw-alias-state-success-primary, #73c991); }
+.dc-changes-name[data-change="modified"] { color: var(--dsw-alias-state-warn-primary, #e2c08d); }
+.dc-changes-name[data-change="deleted"] { color: var(--dsw-alias-state-error-primary, #c74e39); }
+.dc-changes-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-label-tertiary, #5a6373);
+  font-size: 11px;
+}
+.dc-changes-added {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-state-success-primary, #3fb950);
+  font-variant-numeric: tabular-nums;
+}
+.dc-changes-deleted {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-state-error-primary, #f85149);
+  font-variant-numeric: tabular-nums;
+}
+.dc-changes-stat[data-empty="true"] { flex: 0 0 auto; color: var(--dsw-alias-label-tertiary, #5a6373); }
+.dc-changes-open { flex: 0 0 auto; display: inline-flex; color: var(--dsw-alias-label-tertiary, #5a6373); }
+.dc-changes-error {
+  margin: 0;
+  padding: 0 10px 8px;
+  color: var(--dsw-alias-state-error-primary, #f85149);
+  font-size: 11px;
+}
 
 .dc-splitter {
   flex: 0 0 auto;
@@ -1287,6 +1450,79 @@ html[data-windows-titlebar] .dc-shell-entry { top: 7px; right: 148px; }
   }
 }
 .dc-shell-entry:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary, #4d6bfe); outline-offset: 1px; }
+
+/* A quote the workbench hands to the composer always carries a summary (file
+   or line range). The shipped preview still leads it with its own quote mark,
+   which in the narrow conversation column reads as a stray double quote. Such
+   chips are drawn as a reference pill instead: file glyph, plain label, quiet
+   border, and the shipped close mark on hover. Quotes without a summary (text
+   the user selected in the transcript) keep their original look. */
+.dc-root [data-quote-preview]:has(> [data-quote-preview-text] [aria-hidden='true']) {
+  --dc-quote-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.2' stroke-linejoin='round'%3E%3Cpath d='M4 1.7h4.7L12.8 6v8.3H4z'/%3E%3Cpath d='M8.6 1.7V6h4.2'/%3E%3C/svg%3E");
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  max-width: 100%;
+  height: 20px;
+  margin: 0 1px;
+  padding: 0 7px 0 21px;
+  border: 1px solid var(--dsw-alias-border-l2, #262b33);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-3, #1e232b);
+  color: var(--dsw-alias-label-primary, #e6e9ef);
+  font-size: 12px;
+  line-height: 18px;
+  vertical-align: middle;
+}
+/* The file glyph stands where the quote mark used to, and yields to the close
+   control on hover so removal stays where the shipped style put it. */
+.dc-root [data-quote-preview]:has(> [data-quote-preview-text] [aria-hidden='true'])::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  margin-top: -5.5px;
+  background-color: var(--dsw-alias-label-secondary, #8a93a3);
+  -webkit-mask: var(--dc-quote-glyph) center / 11px 11px no-repeat;
+  mask: var(--dc-quote-glyph) center / 11px 11px no-repeat;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+/* The shipped quote mark and its 16px box are replaced; the close mark inside
+   the same button stays, so hover still offers removal. */
+.dc-root [data-quote-preview]:has(> [data-quote-preview-text] [aria-hidden='true']) > :first-child {
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  margin-top: -7px;
+  color: var(--dsw-alias-label-secondary, #8a93a3);
+}
+.dc-root [data-quote-preview]:has(> [data-quote-preview-text] [aria-hidden='true']) > :first-child > svg:first-child {
+  display: none;
+}
+.dc-root [data-quote-preview]:has(> [data-quote-preview-text] [aria-hidden='true']) > [data-quote-preview-text] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .dc-root [data-quote-preview]:has(> [data-quote-preview-text] [aria-hidden='true']):hover {
+    border-color: var(--dsw-alias-border-l3, #3a4150);
+    background: var(--dsw-alias-interactive-bg-hover, #ffffff14);
+  }
+  .dc-root [data-quote-preview]:has(> [data-quote-preview-text] [aria-hidden='true']):hover::before {
+    opacity: 0;
+  }
+}
+.dc-root [data-quote-preview]:has(> [data-quote-preview-text] [aria-hidden='true']):focus-within::before {
+  opacity: 0;
+}
 `
 
 /** Attribute marking the workbench's own stylesheet element. */

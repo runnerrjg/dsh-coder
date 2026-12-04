@@ -20,6 +20,9 @@ import type { CoderRuntime } from '../services.ts'
 import { CoderError } from '../services.ts'
 import type { DirectoryEntry } from '../types.ts'
 import { entryType } from '../types.ts'
+import { changesOf, editorScopeOf, undismissPath, useStore } from '../store.ts'
+import type { FileChangeKind } from '../store.ts'
+import { requestChangeSync } from '../panel/changeSync.ts'
 import { FileIcon } from '../ui/FileIcon.tsx'
 import { Icon } from '../ui/Icon.tsx'
 import { OpenEditors } from './OpenEditors.tsx'
@@ -30,7 +33,6 @@ export interface ExplorerProps {
   readonly sessionId: string
   readonly rootPath: string
   readonly selectedPath?: string | undefined
-  readonly changedPaths: ReadonlySet<string>
   /** Fold into the 48px icon rail, revealing the full tree on hover. */
   readonly narrow?: boolean
   onOpen(path: string): void
@@ -41,6 +43,16 @@ export interface ExplorerProps {
 
 /** VCS metadata never appears in the tree, with or without hidden files. */
 const VCS_NAMES = new Set(['.git', '.svn', '.hg', '.bzr', '.jj', '.sl'])
+
+/** Status letter at a row's trailing edge, the way VS Code marks a change. */
+const CHANGE_LETTER: Record<FileChangeKind, string> = { added: 'A', modified: 'M', deleted: 'D' }
+
+/** Tooltip of one decoration. */
+const CHANGE_LABEL: Record<FileChangeKind, string> = {
+  added: '新增（未提交）',
+  modified: '已修改（未提交）',
+  deleted: '已删除（未提交）',
+}
 
 /** Join one directory-relative listing result with a child name. */
 function childPath(directory: string, name: string): string {
@@ -56,6 +68,14 @@ function parentOf(path: string): string {
 /** Base name of a path. */
 function baseName(path: string): string {
   return path.split('/').at(-1) ?? path
+}
+
+/** Workspace-relative form of one absolute path, when it stays inside the root. */
+function relativePath(root: string, absolute: string): string | undefined {
+  const base = root.replace(/\\/g, '/').replace(/\/+$/, '')
+  const target = absolute.replace(/\\/g, '/')
+  if (base === '' || !target.startsWith(`${base}/`)) return undefined
+  return target.slice(base.length + 1)
 }
 
 /** Whether one listed child is presentable under the current hidden switch. */
@@ -112,8 +132,12 @@ function Highlight({ text, needle }: { text: string; needle: string }) {
 
 /** Explorer column component. */
 export function Explorer({
-  runtime, sessionId, rootPath, selectedPath, changedPaths, narrow = false, onOpen, onOpenTerminal, onError,
+  runtime, sessionId, rootPath, selectedPath, narrow = false, onOpen, onOpenTerminal, onError,
 }: ExplorerProps) {
+  // Decorations live in the workspace scope, so the tab strip and the Open
+  // Editors section read the same map.
+  const scope = editorScopeOf(sessionId, rootPath)
+  const changes = useStore(changesOf(scope))
   const [listing, setListing] = useState<Record<string, readonly DirectoryEntry[]>>({})
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const [rootOpen, setRootOpen] = useState(true)
@@ -147,16 +171,27 @@ export function Explorer({
     try {
       const result = await runtime.files.list(sessionId, path)
       setListing(current => ({ ...current, [path]: result.entries }))
+      // A watched folder changed: refresh the shared decorations now instead of
+      // waiting for the workbench's next poll.
+      requestChangeSync(scope)
     } catch (error) {
       onError(error instanceof CoderError ? error.message : String(error))
     }
-  }, [runtime, sessionId, onError])
+  }, [runtime, sessionId, onError, scope])
 
   const watch = useCallback((path: string) => {
     if (watchers.current.has(path)) return
-    const dispose = runtime.files.watch(sessionId, path, () => { void load(path) })
+    const dispose = runtime.files.watch(sessionId, path, (frame) => {
+      // A file that changes again belongs back on the change list, even if the
+      // user had already accepted its previous state.
+      if (frame.kind === 'change') {
+        const changed = relativePath(rootPath, frame.change.absolutePath)
+        if (changed !== undefined) undismissPath(scope, changed)
+      }
+      void load(path)
+    })
     watchers.current.set(path, dispose)
-  }, [runtime, sessionId, load])
+  }, [runtime, sessionId, load, rootPath, scope])
 
   /** Drop the watchers of one directory and everything below it. */
   const unwatchTree = useCallback((path: string) => {
@@ -441,33 +476,25 @@ export function Explorer({
     })
   }
 
-  /** Send a whole file, or a folder's listing, to the conversation composer. */
-  const addPathToChat = async (path: string, kind: 'file' | 'directory'): Promise<void> => {
+  /**
+   * Hand one file or folder to the composer as a `@path` reference chip.
+   *
+   * The chip names the path; the model reads it with its own tools. Nothing is
+   * pasted into the input and no listing is read up front, so an empty folder
+   * no longer shows up as a `（空目录）` quote.
+   */
+  const addPathToChat = (path: string, kind: 'file' | 'directory'): void => {
     setContextMenu(null)
     const add = runtime.addToChat
     if (add === undefined) {
       onError('无法添加到对话：当前会话的输入框不可用')
       return
     }
-    try {
-      if (kind === 'directory') {
-        const listing = await runtime.files.list(sessionId, path)
-        const text = listing.entries.length === 0
-          ? '（空目录）'
-          : listing.entries
-            .map(entry => entryType(entry) === 'directory' ? `${entry.name}/` : entry.name)
-            .join('\n')
-        const accepted = add.call(runtime, sessionId, { path, startLine: 1, endLine: 1, text, kind: 'directory' })
-        if (!accepted) onError('无法添加到对话：当前会话的输入框不可用')
-        return
-      }
-      const file = await runtime.files.read(sessionId, path)
-      const endLine = file.text.split('\n').length
-      const accepted = add.call(runtime, sessionId, { path, startLine: 1, endLine, text: file.text })
-      if (!accepted) onError('无法添加到对话：当前会话的输入框不可用')
-    } catch (error) {
-      onError(error instanceof CoderError ? error.message : String(error))
-    }
+    const accepted = add.call(runtime, sessionId, {
+      path, startLine: 1, endLine: 1, text: '', mode: 'reference',
+      ...kind === 'directory' ? { kind: 'directory' as const } : {},
+    })
+    if (!accepted) onError('无法添加到对话：当前会话的输入框不可用')
   }
 
   // The Host answers once whether it can reveal paths natively; the entry stays
@@ -652,6 +679,7 @@ export function Explorer({
 
   const treeRow = (row: Row) => {
     const isCut = clipboard?.op === 'cut' && clipboard.paths.includes(row.path)
+    const change = row.kind === 'file' ? changes.get(row.path) : undefined
 
     if (renaming?.path === row.path) {
       return (
@@ -713,9 +741,18 @@ export function Explorer({
           {row.kind === 'directory' ? <Icon name={row.expanded ? 'chevron' : 'chevron-right'} size={10} /> : null}
         </span>
         <FileIcon name={row.name} kind={row.kind} expanded={row.expanded} />
-        <span className="dc-row-name"><Highlight text={row.name} needle={needle} /></span>
+        <span className="dc-row-name" data-change={change}><Highlight text={row.name} needle={needle} /></span>
         {row.badge !== undefined && <span className="dc-badge" title={`包含 ${row.badge} 个匹配`}>{row.badge}</span>}
-        {changedPaths.has(row.path) && <span className="dc-row-dot" aria-label="Agent 已修改" />}
+        {change !== undefined && (
+          <span
+            className="dc-row-change"
+            data-kind={change}
+            aria-label={CHANGE_LABEL[change]}
+            title={CHANGE_LABEL[change]}
+          >
+            {CHANGE_LETTER[change]}
+          </span>
+        )}
       </div>
     )
   }

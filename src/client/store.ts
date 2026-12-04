@@ -146,6 +146,193 @@ export function tabsOf(scope: string): Store<TabState> {
   return store
 }
 
+/** How one workspace path differs from the version baseline it started from. */
+export type FileChangeKind = 'added' | 'modified' | 'deleted'
+
+/** One scope's SCM decorations; in memory only, since it mirrors the disk. */
+const changeStores = new Map<string, Store<ReadonlyMap<string, FileChangeKind>>>()
+
+/**
+ * Change map of one editor scope.
+ *
+ * The workbench colors a file the way VS Code does: green for a path the
+ * baseline never had, yellow for one it had and something rewrote, red for one
+ * it had and something removed. A workspace with no Git history has no
+ * baseline at all, so every file it holds counts as added.
+ * @param scope - key from {@link editorScopeOf}.
+ * @returns the store, created on first use.
+ */
+export function changesOf(scope: string): Store<ReadonlyMap<string, FileChangeKind>> {
+  const existing = changeStores.get(scope)
+  if (existing !== undefined) return existing
+  const store = createStore<ReadonlyMap<string, FileChangeKind>>(new Map())
+  changeStores.set(scope, store)
+  return store
+}
+
+/**
+ * Fold one path's change into a scope's map.
+ * @param scope - key from {@link editorScopeOf}.
+ * @param path - workspace-relative path.
+ * @param kind - decoration the path carries.
+ */
+export function markChanged(scope: string, path: string, kind: FileChangeKind): void {
+  const store = changesOf(scope)
+  const current = store.getSnapshot()
+  if (current.get(path) === kind) return
+  // Saving a file the baseline never had does not commit it: VS Code keeps an
+  // untracked file untracked after a save, and so does this decoration.
+  if (current.get(path) === 'added' && kind === 'modified') return
+  const next = new Map(current)
+  next.set(path, kind)
+  store.set(next)
+}
+
+/**
+ * Replace a scope's change map wholesale, keeping the previous object when the
+ * new one says the same thing so subscribers do not re-render for nothing.
+ * @param scope - key from {@link editorScopeOf}.
+ * @param next - the map the workspace's latest scan produced.
+ */
+export function setChanges(scope: string, next: ReadonlyMap<string, FileChangeKind>): void {
+  const store = changesOf(scope)
+  const current = store.getSnapshot()
+  if (current.size === next.size) {
+    let same = true
+    for (const [path, kind] of next) {
+      if (current.get(path) !== kind) {
+        same = false
+        break
+      }
+    }
+    if (same) return
+  }
+  store.set(next)
+}
+
+/** Drop every decoration of a scope, after the user accepted the changes. */
+export function clearChanges(scope: string): void {
+  changesOf(scope).set(new Map())
+}
+
+/** Line counts the Host measured around the agent's writes. */
+export interface ChangeLineCounts {
+  readonly before?: number
+  readonly after?: number
+}
+
+/** Per-scope line counts; a project without Git has no other source for them. */
+const lineCountStores = new Map<string, Store<ReadonlyMap<string, ChangeLineCounts>>>()
+
+/**
+ * Line counts of one editor scope.
+ * @param scope - key from {@link editorScopeOf}.
+ * @returns the store, created on first use.
+ */
+export function lineCountsOf(scope: string): Store<ReadonlyMap<string, ChangeLineCounts>> {
+  const existing = lineCountStores.get(scope)
+  if (existing !== undefined) return existing
+  const store = createStore<ReadonlyMap<string, ChangeLineCounts>>(new Map())
+  lineCountStores.set(scope, store)
+  return store
+}
+
+/**
+ * Replace a scope's line counts, keeping the previous map when it says the
+ * same thing so the change list does not re-render for nothing.
+ * @param scope - key from {@link editorScopeOf}.
+ * @param next - counts from the Host's agent-change record.
+ */
+export function setLineCounts(scope: string, next: ReadonlyMap<string, ChangeLineCounts>): void {
+  const store = lineCountsOf(scope)
+  const current = store.getSnapshot()
+  if (current.size === next.size) {
+    let same = true
+    for (const [path, count] of next) {
+      const before = current.get(path)
+      if (before?.before !== count.before || before?.after !== count.after) {
+        same = false
+        break
+      }
+    }
+    if (same) return
+  }
+  store.set(next)
+}
+
+/** Paths the user accepted from the change list; hidden until they change again. */
+const dismissedStores = new Map<string, Store<ReadonlySet<string>>>()
+
+/**
+ * Accepted paths of one editor scope.
+ * @param scope - key from {@link editorScopeOf}.
+ * @returns the store, created on first use.
+ */
+export function dismissedOf(scope: string): Store<ReadonlySet<string>> {
+  const existing = dismissedStores.get(scope)
+  if (existing !== undefined) return existing
+  const store = createStore<ReadonlySet<string>>(new Set())
+  dismissedStores.set(scope, store)
+  return store
+}
+
+/**
+ * Stop listing the given paths as changes.
+ * @param scope - key from {@link editorScopeOf}.
+ * @param paths - workspace-relative paths the user accepted.
+ */
+export function dismissChanges(scope: string, paths: readonly string[]): void {
+  if (paths.length === 0) return
+  const store = dismissedOf(scope)
+  const next = new Set(store.getSnapshot())
+  for (const path of paths) next.add(path)
+  store.set(next)
+}
+
+/**
+ * Put one path back on the change list, because something wrote it again.
+ * @param scope - key from {@link editorScopeOf}.
+ * @param path - workspace-relative path.
+ */
+export function undismissPath(scope: string, path: string): void {
+  const store = dismissedOf(scope)
+  const current = store.getSnapshot()
+  if (!current.has(path)) return
+  const next = new Set(current)
+  next.delete(path)
+  store.set(next)
+}
+
+/** Forget every acceptance of a scope, so a revert shows the files again. */
+export function clearDismissed(scope: string): void {
+  dismissedOf(scope).set(new Set())
+}
+
+/** Checkpoints accepted in one scope: the counter the change list's header shows. */
+const checkpointStores = new Map<string, Store<number>>()
+
+/**
+ * Checkpoint counter of one editor scope.
+ * @param scope - key from {@link editorScopeOf}.
+ * @returns the store, created on first use.
+ */
+export function checkpointsOf(scope: string): Store<number> {
+  const existing = checkpointStores.get(scope)
+  if (existing !== undefined) return existing
+  const store = createStore<number>(0)
+  checkpointStores.set(scope, store)
+  return store
+}
+
+/**
+ * Count one more accepted checkpoint.
+ * @param scope - key from {@link editorScopeOf}.
+ */
+export function acceptCheckpoint(scope: string): void {
+  const store = checkpointsOf(scope)
+  store.set(store.getSnapshot() + 1)
+}
+
 /** One scope's unsaved paths; in memory only, since it mirrors live buffers. */
 const dirtyStores = new Map<string, Store<ReadonlySet<string>>>()
 
@@ -184,6 +371,30 @@ function promoteScope(from: string, to: string): void {
     dirtyStores.delete(from)
     const target = dirtyTabsOf(to)
     if (target.getSnapshot().size === 0) target.set(dirty.getSnapshot())
+  }
+  const changes = changeStores.get(from)
+  if (changes !== undefined) {
+    changeStores.delete(from)
+    const target = changesOf(to)
+    if (target.getSnapshot().size === 0) target.set(changes.getSnapshot())
+  }
+  const dismissed = dismissedStores.get(from)
+  if (dismissed !== undefined) {
+    dismissedStores.delete(from)
+    const target = dismissedOf(to)
+    if (target.getSnapshot().size === 0) target.set(dismissed.getSnapshot())
+  }
+  const checkpoints = checkpointStores.get(from)
+  if (checkpoints !== undefined) {
+    checkpointStores.delete(from)
+    const target = checkpointsOf(to)
+    if (target.getSnapshot() === 0) target.set(checkpoints.getSnapshot())
+  }
+  const counts = lineCountStores.get(from)
+  if (counts !== undefined) {
+    lineCountStores.delete(from)
+    const target = lineCountsOf(to)
+    if (target.getSnapshot().size === 0) target.set(counts.getSnapshot())
   }
   const bridge = bridgeStores.get(from)
   if (bridge !== undefined) {

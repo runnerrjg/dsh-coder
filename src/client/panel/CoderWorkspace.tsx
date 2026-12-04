@@ -9,12 +9,15 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ReactNode } from 'react'
 import type { CoderRuntime } from '../services.ts'
 import { CoderError } from '../services.ts'
-import { baseName, layoutStore, provideTranscriptOpener, useStore } from '../store.ts'
+import {
+  baseName, changesOf, editorScopeOf, layoutStore, provideTranscriptOpener, useStore,
+} from '../store.ts'
 import type { SessionListLike, SlotStandardProps } from '../types.ts'
 import { Explorer } from '../explorer/Explorer.tsx'
 import { EditorArea } from '../editor/EditorArea.tsx'
 import { ChatPane } from '../chat/ChatPane.tsx'
 import { TerminalPane } from '../terminal/TerminalPane.tsx'
+import { useChangeSync } from './changeSync.ts'
 import { Icon } from '../ui/Icon.tsx'
 
 /** Props the session-scoped registration composes. */
@@ -83,7 +86,6 @@ export function CoderWorkspace({
   const layout = useStore(layoutStore)
   const [openTarget, setOpenTarget] = useState<{ path: string, nonce: number } | undefined>(undefined)
   const [activePath, setActivePath] = useState<string | undefined>(undefined)
-  const [changed, setChanged] = useState<ReadonlySet<string>>(new Set())
   const [cursor, setCursor] = useState({ line: 1, column: 1 })
   // Folder the next terminal tab starts in, set by the explorer's context menu.
   const [terminalCwd, setTerminalCwd] = useState<{ dir: string, nonce: number } | undefined>(undefined)
@@ -115,6 +117,18 @@ export function CoderWorkspace({
 
   const rootPath = summaryRoot !== '' ? summaryRoot : hostRoot ?? ''
 
+  // Decorations belong to the workspace, like the tabs: the explorer, the tab
+  // strip and the status bar all read this one map.
+  const scope = useMemo(
+    () => sessionId === undefined ? 'unbound' : editorScopeOf(sessionId, rootPath),
+    [sessionId, rootPath],
+  )
+  const changes = useStore(changesOf(scope))
+  // The workbench owns the polling, not the explorer: the change list must
+  // keep following the agent even while the tree is folded away. A running
+  // turn is polled tighter, since that is when files are being written.
+  useChangeSync(runtime, sessionId, scope, summary?.running === true)
+
   const notify = useCallback((text: string, kind: 'info' | 'error' = 'info') => {
     setToast({ kind, text })
     if (timer.current !== undefined) clearTimeout(timer.current)
@@ -128,17 +142,11 @@ export function CoderWorkspace({
 
   const openFile = useCallback((path: string) => {
     setOpenTarget({ path, nonce: Date.now() })
-    setChanged((current) => {
-      if (!current.has(path)) return current
-      const next = new Set(current)
-      next.delete(path)
-      return next
-    })
   }, [])
 
-  const markChanged = useCallback((path: string) => {
-    setChanged(current => new Set(current).add(path))
-  }, [])
+  // A save from the editor is the user's own edit, not the agent's: the change
+  // list and its colors come from the Host's file-tool record alone.
+  const markChanged = useCallback((_path: string) => {}, [])
 
   /** Open a transcript file link in the editor column. */
   const openLinkedFile = useCallback((raw: string) => {
@@ -277,7 +285,6 @@ export function CoderWorkspace({
                 sessionId={sessionId}
                 rootPath={rootPath}
                 selectedPath={activePath}
-                changedPaths={changed}
                 narrow={explorerNarrow}
                 onOpen={openFile}
                 onOpenTerminal={openTerminalAt}
@@ -372,7 +379,7 @@ export function CoderWorkspace({
         <span>行 {cursor.line}，列 {cursor.column}</span>
         <span>{activePath === undefined ? '—' : baseName(activePath)}</span>
         <span className="dc-spacer" />
-        {changed.size > 0 && <span className="dc-status-warn">{changed.size} 个文件被 Agent 修改</span>}
+        {changes.size > 0 && <span className="dc-status-warn">{changes.size} 个文件有未提交修改</span>}
         <span className="dc-status-ok">dsh-coder</span>
       </footer>
 

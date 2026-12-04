@@ -32,7 +32,7 @@ execFileSync(
   { cwd: root, stdio: 'pipe' },
 )
 
-const { fragmentLabel, fragmentQuote, fragmentRange } = await import(
+const { fragmentLabel, fragmentMention, fragmentQuote, fragmentRange } = await import(
   new URL('../.test-build-fragment/editor/fragment.js', import.meta.url).href
 )
 
@@ -45,11 +45,34 @@ const range = {
   text: 'const message = error instanceof CoderError ? error.message : String(error)',
 }
 
-test('the chip label names the file and its line range', () => {
+test('the chip label is the file name alone, so it stays one short line', () => {
   assert.equal(fragmentRange(range), '36-45')
-  assert.equal(fragmentLabel(range), 'DiffOverlay.tsx:36-45')
+  assert.equal(fragmentLabel(range), 'DiffOverlay.tsx', 'the range lives in the popover, not the chip')
   assert.equal(fragmentRange({ ...range, startLine: 7, endLine: 7 }), '7', 'one line collapses to a single number')
-  assert.equal(fragmentLabel({ ...range, path: 'docs/AGENTS.md', startLine: 3, endLine: 3 }), 'AGENTS.md:3')
+  assert.equal(fragmentLabel({ ...range, path: 'docs/AGENTS.md', startLine: 3, endLine: 3 }), 'AGENTS.md')
+})
+
+test('a reference chip mentions the path, using quotes only when needed', () => {
+  assert.equal(fragmentMention(range), '@src/client/editor/DiffOverlay.tsx')
+  assert.equal(
+    fragmentMention({ path: 'src/client/explorer', startLine: 1, endLine: 1, text: '', kind: 'directory' }),
+    '@src/client/explorer/',
+    'a folder mention keeps its trailing slash',
+  )
+  assert.equal(
+    fragmentMention({ path: 'docs/my notes.md', startLine: 1, endLine: 1, text: '' }),
+    '@"docs/my notes.md"',
+    'whitespace switches to the quoted grammar',
+  )
+  assert.equal(
+    fragmentMention({ path: 'docs/my notes', startLine: 1, endLine: 1, text: '', kind: 'directory' }),
+    '@"docs/my notes/"',
+  )
+  assert.equal(
+    fragmentMention({ path: 'docs/a"b.md', startLine: 1, endLine: 1, text: '' }),
+    undefined,
+    'a path the grammar cannot spell falls back to the quote path',
+  )
 })
 
 test('the quote body carries the path, range and a fenced code block', () => {

@@ -125,8 +125,14 @@ assert.ok(shellEntry, 'the window chrome must carry the pinned code-mode entry')
 assert.equal(shellEntry.id, 'dsh-coder.shell')
 assert.equal(registrations.some(options => options.name === 'conversation.hero.options'), false,
   'the Hero row must not carry a second entry')
+// The change list lives in the composer's dock, directly above the input, and
+// is scoped to the workbench panel by the component itself.
+const changeList = registrations.find(options => options.name === 'conversation.input.dock')
+assert.ok(changeList, 'the change list must dock above the composer')
+assert.equal(changeList.id, 'dsh-coder.changes')
+assert.equal(changeList.order, 10)
 assert.deepEqual(injected.sort(), [
-  'conversation.session.header.utilities', 'main', 'shell.overlay',
+  'conversation.input.dock', 'conversation.session.header.utilities', 'main', 'shell.overlay',
 ])
 
 process.stdout.write('client bundle smoke test passed\n')

@@ -46,7 +46,7 @@ const { act } = React
 const { createRoot } = await import('react-dom/client')
 const { Explorer } = await import(new URL('../.test-build/explorer/Explorer.js', import.meta.url).href)
 const { OpenEditors } = await import(new URL('../.test-build/explorer/OpenEditors.js', import.meta.url).href)
-const { tabsOf, dirtyTabsOf, provideEditorBridge } = await import(new URL('../.test-build/store.js', import.meta.url).href)
+const { changesOf, tabsOf, dirtyTabsOf, provideEditorBridge } = await import(new URL('../.test-build/store.js', import.meta.url).href)
 
 after(() => rmSync(out, { recursive: true, force: true }))
 
@@ -99,7 +99,6 @@ function harness(sessionId, overrides = {}) {
     sessionId,
     rootPath: '/repo',
     selectedPath: undefined,
-    changedPaths: new Set(),
     onOpen: path => calls.open.push(path),
     onError: message => calls.error.push(message),
     ...overrides,
@@ -221,7 +220,6 @@ test('Open Editors lists tabs and drives the editor bridge', async () => {
       sessionId: 's4',
       rootPath: '/repo/s4',
       selectedPath: 'src/main.ts',
-      changedPaths: new Set(),
       onOpen: () => {},
       onError: () => {},
     }),
@@ -261,7 +259,6 @@ test('file menu reveals, opens a terminal, quotes and copies both paths', async 
     sessionId: 's6',
     rootPath: '/repo',
     selectedPath: undefined,
-    changedPaths: new Set(),
     onOpen: () => {},
     onOpenTerminal: path => terminals.push(path),
     onError: () => {},
@@ -293,7 +290,8 @@ test('file menu reveals, opens a terminal, quotes and copies both paths', async 
   await h.click(item(items, '添加到对话'))
   assert.equal(chatted.length, 1, 'the file reaches the composer')
   assert.equal(chatted[0].path, 'README.md')
-  assert.equal(chatted[0].text, '// README.md', 'the quote carries the buffer')
+  assert.equal(chatted[0].text, '', 'a file reference carries the path, not the buffer')
+  assert.equal(chatted[0].mode, 'reference', 'the composer shows it as an @path chip')
 
   items = await openMenu('README.md')
   await h.click(item(items, '复制路径'))
@@ -312,7 +310,8 @@ test('file menu reveals, opens a terminal, quotes and copies both paths', async 
   assert.equal(chatted.length, 2, 'the folder reaches the composer')
   assert.equal(chatted[1].path, 'src')
   assert.equal(chatted[1].kind, 'directory', 'the folder fragment is flagged as a directory')
-  assert.equal(chatted[1].text, 'main.ts\nlib/', 'the quote lists the folder entries, folders marked with a slash')
+  assert.equal(chatted[1].text, '', 'a folder reference reads no listing up front')
+  assert.equal(chatted[1].mode, 'reference', 'the composer shows it as an @folder chip')
 
   items = await openMenu('src')
   await h.click(item(items, '在集成终端中打开'))
@@ -351,6 +350,24 @@ test('right-clicking with nothing selected still opens the root menu', async () 
   assert.ok(labels.includes('重命名'), `the row menu belongs to the file: ${labels.join(', ')}`)
   assert.ok(!labels.includes('新建文件…'), 'the file menu does not fall back to the root menu')
   h.root.unmount()
+})
+
+test('only files the agent wrote carry a decoration', async () => {
+  // The store holds what the Host recorded from the agent's file tools; a file
+  // that merely exists in the folder is not in it and stays plain.
+  changesOf('/repo').set(new Map([['README.md', 'modified']]))
+  const h = harness('colors')
+  await h.render()
+
+  const byText = text => [...h.container.querySelectorAll('.dc-row-name')].find(node => node.textContent === text)
+  assert.equal(byText('README.md')?.getAttribute('data-change'), 'modified', 'the agent file keeps its decoration')
+  assert.equal(h.container.querySelectorAll('.dc-row-name[data-change]').length, 1, 'untouched files stay plain')
+  assert.equal(h.container.querySelectorAll('.dc-row-change').length, 1, 'only the agent file carries a letter')
+  const badge = h.container.querySelector('.dc-row-change')
+  assert.equal(badge?.textContent, 'M')
+  assert.equal(badge?.getAttribute('aria-label'), '已修改（未提交）')
+  h.root.unmount()
+  changesOf('/repo').set(new Map())
 })
 
 assert.ok(existsSync(root), 'project root resolves')

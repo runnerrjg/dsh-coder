@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CoderRuntime } from '../services.ts'
 import { CoderError } from '../services.ts'
-import { baseName, dirtyTabsOf, editorScopeOf, languageOf, provideEditorBridge, tabsOf, useStore } from '../store.ts'
+import { baseName, changesOf, dirtyTabsOf, editorScopeOf, languageOf, provideEditorBridge, tabsOf, useStore } from '../store.ts'
 import { createEditor, disposeModel, ensureModel, isModelFor, modelFor, modelPath, monaco } from './monaco.ts'
 import { Breadcrumbs } from './Breadcrumbs.tsx'
 import { ChangeReview } from './ChangeReview.tsx'
@@ -63,6 +63,8 @@ export function EditorArea({
   // unsaved markers the tab strip shows.
   const dirtyStore = dirtyTabsOf(scope)
   const dirty = useStore(dirtyStore)
+  // The same decorations the explorer shows, so a tab and its row agree.
+  const changes = useStore(changesOf(scope))
   const [stale, setStale] = useState<Readonly<Record<string, string>>>({})
   const [pendingWrites, setPendingWrites] = useState<Readonly<Record<string, PendingWrite>>>({})
   const pendingRef = useRef(pendingWrites)
@@ -498,7 +500,14 @@ export function EditorArea({
     <div className="dc-editor-wrap">
       <div className="dc-tabs" role="tablist" aria-label="打开的编辑器">
         {tabs.paths.map(path => (
-          <div key={path} className="dc-tab" data-active={path === activePath} role="tab" aria-selected={path === activePath}>
+          <div
+            key={path}
+            className="dc-tab"
+            data-active={path === activePath}
+            data-change={changes.get(path)}
+            role="tab"
+            aria-selected={path === activePath}
+          >
             <button
               type="button"
               className="dc-tab-name"

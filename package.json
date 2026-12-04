@@ -54,7 +54,7 @@
     "build": "node scripts/build.mjs",
     "prepare": "node scripts/build.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test tests/files.test.mjs tests/host-plugin.test.mjs tests/file-client.test.mjs tests/tokens.test.mjs tests/fragment.test.mjs tests/markdown.test.mjs tests/explorer.dom.test.mjs tests/editor.dom.test.mjs tests/terminal.dom.test.mjs tests/transcript-links.test.mjs tests/chat-header.test.mjs tests/history-menu.dom.test.mjs && node tests/client-bundle.test.mjs",
+    "test": "node --test tests/files.test.mjs tests/vcs.test.mjs tests/host-plugin.test.mjs tests/file-client.test.mjs tests/tokens.test.mjs tests/fragment.test.mjs tests/markdown.test.mjs tests/explorer.dom.test.mjs tests/change-list.dom.test.mjs tests/change-sync.test.mjs tests/agent-changes.test.mjs tests/editor.dom.test.mjs tests/terminal.dom.test.mjs tests/transcript-links.test.mjs tests/chat-header.test.mjs tests/history-menu.dom.test.mjs && node tests/client-bundle.test.mjs",
     "smoke": "node tests/client-bundle.test.mjs"
   },
   "dependencies": {
