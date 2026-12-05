@@ -10,7 +10,7 @@ import type { ReactNode } from 'react'
 import type { CoderRuntime } from '../services.ts'
 import { CoderError } from '../services.ts'
 import {
-  baseName, changesOf, editorScopeOf, layoutStore, provideTranscriptOpener, useStore,
+  baseName, changesOf, editorScopeOf, layoutStore, provideTranscriptOpener, SETTINGS_TAB, tabsOf, useStore,
 } from '../store.ts'
 import type { SessionListLike, SlotStandardProps } from '../types.ts'
 import { Explorer } from '../explorer/Explorer.tsx'
@@ -143,6 +143,15 @@ export function CoderWorkspace({
   const openFile = useCallback((path: string) => {
     setOpenTarget({ path, nonce: Date.now() })
   }, [])
+
+  // Settings is a tab in the editor column, not a modal: opening it leaves the
+  // rest of the workbench visible, and closing the tab closes the surface.
+  const openSettingsTab = useCallback((): void => {
+    const store = tabsOf(scope)
+    store.set(current => current.paths.includes(SETTINGS_TAB)
+      ? { ...current, active: SETTINGS_TAB }
+      : { paths: [...current.paths, SETTINGS_TAB], active: SETTINGS_TAB })
+  }, [scope])
 
   // A save from the editor is the user's own edit, not the agent's: the change
   // list and its colors come from the Host's file-tool record alone.
@@ -309,17 +318,19 @@ export function CoderWorkspace({
         )}
 
         <div className="dc-maincol">
-          <EditorArea
-            runtime={runtime}
-            sessionId={sessionId}
-            rootPath={rootPath}
-            openTarget={openTarget}
-            onError={onError}
-            onNotice={onNotice}
-            onFileChanged={markChanged}
-            onCursor={onCursor}
-            onActivePath={setActivePath}
-          />
+          <div className="dc-editor-host">
+            <EditorArea
+              runtime={runtime}
+              sessionId={sessionId}
+              rootPath={rootPath}
+              openTarget={openTarget}
+              onError={onError}
+              onNotice={onNotice}
+              onFileChanged={markChanged}
+              onCursor={onCursor}
+              onActivePath={setActivePath}
+            />
+          </div>
           {layout.terminalOpen && (
             <>
               <div
@@ -369,7 +380,7 @@ export function CoderWorkspace({
             onWorkspaceSelected={(workspaceId, adopt) => runtime.openWorkspace(workspaceId, adopt)}
             onNewSession={runtime.chat.startSession}
             onOpenSession={runtime.chat.openSession}
-            onOpenSettings={runtime.chat.openSettings}
+            onOpenSettings={openSettingsTab}
           />
         </div>
       </div>

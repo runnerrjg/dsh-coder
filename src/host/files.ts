@@ -20,6 +20,7 @@ export type CoderFileErrorCode =
   | 'not-media'
   | 'too-large'
   | 'version-conflict'
+  | 'read-only'
 
 /** One coded failure with a message the UI can show as a fallback. */
 export class CoderFileError extends Error {

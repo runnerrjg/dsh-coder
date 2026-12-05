@@ -8,6 +8,7 @@ export type IconName =
   | 'explorer' | 'search' | 'close' | 'code' | 'eye' | 'filter'
   | 'rename' | 'copy' | 'cut' | 'paste' | 'check' | 'folder-open'
   | 'more' | 'file-plus' | 'folder-plus' | 'split' | 'history' | 'settings'
+  | 'plug' | 'sparkle' | 'rules' | 'play' | 'lock' | 'external' | 'warning' | 'shop'
 
 const PATHS: Record<IconName, ReactElement> = {
   'chevron': <path d="M2 4l4 4 4-4" />,
@@ -43,6 +44,16 @@ const PATHS: Record<IconName, ReactElement> = {
   // Sliders rather than a gear: a cog at 14px turns into a sun, while two
   // tracks with knobs stay legible and read as "settings" in dev tools.
   'settings': <><path d="M2 4.5h4.4M9.4 4.5H14" /><circle cx="7.9" cy="4.5" r="1.5" /><path d="M2 11.5h6.4M11.4 11.5H14" /><circle cx="9.9" cy="11.5" r="1.5" /></>,
+  // Two prongs into one socket reads as a connector at 14px far better than a
+  // plug silhouette does.
+  'plug': <><path d="M6 2v3M10 2v3" /><path d="M4 5h8v2a4 4 0 0 1-4 4 4 4 0 0 1-4-4z" /><path d="M8 13v1.5" /></>,
+  'sparkle': <><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4z" /><path d="M12.5 11l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z" /></>,
+  'rules': <><path d="M3 1.5h7l3 3v10H3z" /><path d="M5 6h6M5 8.5h6M5 11h4" /></>,
+  'play': <path d="M5 3l7 5-7 5z" />,
+  'lock': <><path d="M3.5 7h9v7h-9z" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" /></>,
+  'external': <><path d="M10 2h4v4" /><path d="M14 2L7 9" /><path d="M12 9v4H3V4h4" /></>,
+  'warning': <><path d="M8 2l6 11H2z" /><path d="M8 6v3.5" /><circle cx="8" cy="11.2" r=".5" fill="currentColor" stroke="none" /></>,
+  'shop': <><path d="M2.5 6l1-3.5h9l1 3.5" /><path d="M2.5 6a2 2 0 0 0 4 0 2 2 0 0 0 4 0 2 2 0 0 0 4 0" /><path d="M3.5 8v5.5h9V8" /></>,
 }
 
 /** One 16px icon. */

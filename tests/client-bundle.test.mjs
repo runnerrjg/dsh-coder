@@ -106,6 +106,11 @@ const ctx = {
 moduleExports.apply(ctx)
 
 assert.ok(document.querySelector('style[data-dsh-coder-workbench]'), 'the workbench stylesheet must be installed')
+// The Coder Settings dialog ships inside the same bundle: its shell styles and
+// the private settings route are the two things a missing module would drop.
+assert.ok(document.querySelector('style[data-dsh-coder-workbench]').textContent.includes('.dc-set-dialog'),
+  'the settings dialog stylesheet must be part of the bundle')
+assert.ok(source.includes('coder-get'), 'the settings API op must be in the bundle')
 assert.ok((globalThis.__dshCoderCss?.length ?? 0) > 30, 'Monaco and xterm stylesheets must be collected by the build')
 assert.ok(globalThis.__dshCoderCss.some(text => text.includes('.xterm-screen')), 'xterm stylesheet must be inlined')
 const panel = registrations.find(options => options.name === 'main')
@@ -131,8 +136,13 @@ const changeList = registrations.find(options => options.name === 'conversation.
 assert.ok(changeList, 'the change list must dock above the composer')
 assert.equal(changeList.id, 'dsh-coder.changes')
 assert.equal(changeList.order, 10)
+// Under each closing answer: the files that answer wrote, with their line
+// deltas and a way into the editor's review.
+const turnChanges = registrations.find(options => options.name === 'conversation.chat.turnTail')
+assert.ok(turnChanges, 'the per-turn change card must sit in the Chat turn tail')
+assert.equal(turnChanges.id, 'dsh-coder.turnChanges')
 assert.deepEqual(injected.sort(), [
-  'conversation.input.dock', 'conversation.session.header.utilities', 'main', 'shell.overlay',
+  'conversation.chat.turnTail', 'conversation.input.dock', 'conversation.session.header.utilities', 'main', 'shell.overlay',
 ])
 
 process.stdout.write('client bundle smoke test passed\n')

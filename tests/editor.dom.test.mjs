@@ -56,7 +56,7 @@ const React = (await import('react')).default
 const { act } = React
 const { createRoot } = await import('react-dom/client')
 const { EditorArea } = await import(new URL('../.test-build-editor/editor/EditorArea.js', import.meta.url).href)
-const { dismissChanges, dismissedOf, editorScopeOf, markChanged, tabsOf } = await import(new URL('../.test-build-editor/store.js', import.meta.url).href)
+const { dismissChanges, dismissedOf, editorScopeOf, markChanged, SETTINGS_TAB, tabsOf } = await import(new URL('../.test-build-editor/store.js', import.meta.url).href)
 // Same URL the resolution hook hands to the editor, so this is the live module.
 const { instances, themes } = await import(new URL('./monaco-mock.mjs', import.meta.url).href)
 
@@ -605,5 +605,36 @@ test('the review header accepts or drops the whole agent write', async () => {
   assert.equal(editor.getModel().getValue(), 'a\nB\n')
   assert.equal(h.container.querySelector('.dc-review'), null)
   assert.equal(h.container.querySelector('.dc-tab-dirty'), null)
+  await h.unmount()
+})
+
+test('Coder Settings opens as a tab, not a modal, and closes like a file', async () => {
+  const contents = { 'src/a.ts': 'const a = 1\n' }
+  const h = harness('ed-settings-tab', contents)
+  await h.render({ path: 'src/a.ts', nonce: 1 })
+  const editor = instances.at(-1)
+  const store = tabsOf(h.root)
+
+  // The chat header gear writes the pseudo-path into the same tab store.
+  await act(async () => {
+    store.set(current => ({ paths: [...current.paths, SETTINGS_TAB], active: SETTINGS_TAB }))
+  })
+  await h.flush()
+
+  assert.ok(h.container.querySelector('.dc-set-dialog'), 'the settings surface fills the editor column')
+  assert.equal(editor.getModel(), null, 'the file model is detached while settings is shown')
+  assert.deepEqual(h.tabNames().map(node => node.textContent.trim()), ['a.ts', '设置'], 'the strip lists settings beside the files')
+
+  // Going back to the file restores its buffer and hides the surface.
+  await h.click(h.tabNames()[0])
+  assert.equal(editor.getModel()?.getValue(), contents['src/a.ts'], 'the file buffer comes back')
+  assert.equal(h.container.querySelector('.dc-set-dialog'), null)
+
+  // The close button on the tab drops the surface, like closing a file.
+  await h.click(h.tabNames()[1])
+  const close = h.tabCloses().find(node => node.getAttribute('aria-label') === '关闭 设置')
+  await h.click(close)
+  assert.equal(h.container.querySelector('.dc-set-dialog'), null)
+  assert.deepEqual(tabsOf(h.root).getSnapshot().paths, ['src/a.ts'], 'the settings tab is gone')
   await h.unmount()
 })

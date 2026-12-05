@@ -519,3 +519,17 @@ export function languageOf(path: string): string {
     default: return 'plaintext'
   }
 }
+/** Pages of the Coder Settings surface, in navigation order. */
+export type SettingsTab = 'mcp' | 'skills' | 'rules' | 'market' | 'manage'
+
+/** Last tab the user looked at; the dialog opens where they left off. */
+export const settingsTabStore = createStore<SettingsTab>('mcp', 'dsh-coder.settings.tab.v1')
+
+/**
+ * Pseudo-path the editor column opens the Coder Settings as a tab.
+ *
+ * The scheme keeps it apart from any workspace file, so the tab strip, the
+ * close button and the per-workspace tab persistence treat it like a document
+ * while the editor area renders the settings surface in its place.
+ */
+export const SETTINGS_TAB = 'dsh-coder:settings'

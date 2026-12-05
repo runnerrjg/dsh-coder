@@ -9,7 +9,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CoderRuntime } from '../services.ts'
 import { CoderError } from '../services.ts'
 import {
-  baseName, changesOf, dismissedOf, dirtyTabsOf, editorScopeOf, languageOf, provideEditorBridge, tabsOf, useStore,
+  baseName, changesOf, dismissedOf, dirtyTabsOf, editorScopeOf, languageOf, provideEditorBridge, SETTINGS_TAB,
+  tabsOf, useStore,
 } from '../store.ts'
 import { createEditor, disposeModel, ensureModel, isModelFor, modelFor, modelPath, monaco } from './monaco.ts'
 import { Breadcrumbs } from './Breadcrumbs.tsx'
@@ -17,6 +18,7 @@ import { ChangeReview } from './ChangeReview.tsx'
 import { DiffOverlay } from './DiffOverlay.tsx'
 import { PreviewPane } from './PreviewPane.tsx'
 import { isImagePath } from './media.ts'
+import { SettingsDialog } from '../settings/SettingsDialog.tsx'
 import { Icon } from '../ui/Icon.tsx'
 
 /** Props of the editor column. */
@@ -109,6 +111,10 @@ export function EditorArea({
   const files = useRef(new Map<string, FileState>())
   const watchers = useRef(new Map<string, () => void>())
   const activePath = tabs.active
+  // Settings is a tab like a file, but it owns no buffer: everything that reads
+  // a path for content works on `filePath` so the surfaces stay apart.
+  const settingsTab = activePath === SETTINGS_TAB
+  const filePath = settingsTab ? undefined : activePath
   // Callbacks stay out of the editor's lifetime: the instance is created once
   // and never rebuilt just because an owner re-rendered (a rebuild would drop
   // the attached model and leave the pane blank).
@@ -140,7 +146,7 @@ export function EditorArea({
     editor.current = instance
     // A remount inside the same Session keeps showing the tab that was active.
     const path = activeRef.current
-    if (path !== undefined) {
+    if (path !== undefined && path !== SETTINGS_TAB) {
       const language = languagesRef.current[path] ?? languageOf(path)
       instance.setModel(ensureModel(path, files.current.get(path)?.saved ?? '', language))
     }
@@ -181,17 +187,17 @@ export function EditorArea({
     }
   }, [])
 
-  useEffect(() => { onActivePath(activePath) }, [activePath, onActivePath])
+  useEffect(() => { onActivePath(filePath) }, [filePath, onActivePath])
 
   useEffect(() => {
     const instance = editor.current
     if (instance === null) return
-    const override = activePath === undefined ? undefined : languagesRef.current[activePath]
-    // An image tab owns no model: detaching leaves the column to the picture
-    // instead of painting whatever text buffer was open before it.
-    const model = activePath === undefined || isImagePath(activePath)
+    const override = filePath === undefined ? undefined : languagesRef.current[filePath]
+    // An image or settings tab owns no model: detaching leaves the column to
+    // that surface instead of painting whatever text buffer was open before it.
+    const model = filePath === undefined || isImagePath(filePath)
       ? null
-      : ensureModel(activePath, files.current.get(activePath)?.saved ?? '', override ?? languageOf(activePath))
+      : ensureModel(filePath, files.current.get(filePath)?.saved ?? '', override ?? languageOf(filePath))
     instance.setModel(model)
     if (model !== null && override !== undefined) monaco.editor.setModelLanguage(model, override)
     // Switching models is invisible to React, so the preview — which reads the
@@ -200,9 +206,9 @@ export function EditorArea({
     setRevision(value => value + 1)
     // Markdown opens rendered, like a document; the breadcrumbs toggle swaps
     // the active tab back to its source. Any other file has no rendered view.
-    setPreviewing(activePath !== undefined
-      && !isImagePath(activePath)
-      && (override ?? languageOf(activePath)) === 'markdown')
+    setPreviewing(filePath !== undefined
+      && !isImagePath(filePath)
+      && (override ?? languageOf(filePath)) === 'markdown')
   }, [activePath])
 
   const markDirty = useCallback((path: string) => {
@@ -613,35 +619,35 @@ export function EditorArea({
     const onKey = (event: KeyboardEvent): void => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
         event.preventDefault()
-        if (activePath !== undefined) void save(activePath)
+        if (filePath !== undefined) void save(filePath)
       }
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [activePath, save])
+  }, [filePath, save])
 
-  const staleText = activePath === undefined ? undefined : stale[activePath]
-  const review = activePath === undefined ? undefined : pendingWrites[activePath]
-  const activeLanguage = activePath === undefined ? undefined : (languages[activePath] ?? languageOf(activePath))
+  const staleText = filePath === undefined ? undefined : stale[filePath]
+  const review = filePath === undefined ? undefined : pendingWrites[filePath]
+  const activeLanguage = filePath === undefined ? undefined : (languages[filePath] ?? languageOf(filePath))
   // A picture is not editable text: its tab hides the save action, the view
   // toggle and the language picker, all of which would act on an empty model.
-  const activeImage = activePath === undefined ? undefined : images[activePath]
-  const imageTab = activePath !== undefined && isImagePath(activePath)
+  const activeImage = filePath === undefined ? undefined : images[filePath]
+  const imageTab = filePath !== undefined && isImagePath(filePath)
   // Read from the live model so the preview follows unsaved edits too; the
   // revision state refreshes it on each keystroke and once a load fills the
   // buffer, since neither always reaches the editor's change stream.
   const previewSource = useMemo(() => {
-    if (!previewing || activePath === undefined) return ''
+    if (!previewing || filePath === undefined) return ''
     const model = editor.current?.getModel() ?? null
     // During the render that follows a tab switch the editor still holds the
     // previous tab's model; show the target's saved text rather than the wrong
     // buffer, and let the bump in the switch effect paint the live text.
-    return isModelFor(model, activePath) ? model.getValue() : (files.current.get(activePath)?.saved ?? '')
-  }, [previewing, activePath, revision])
+    return isModelFor(model, filePath) ? model.getValue() : (files.current.get(filePath)?.saved ?? '')
+  }, [previewing, filePath, revision])
 
   const changeLanguage = (language: string): void => {
-    if (activePath === undefined) return
-    const next = { ...languages, [activePath]: language }
+    if (filePath === undefined) return
+    const next = { ...languages, [filePath]: language }
     languagesRef.current = next
     setLanguages(next)
     const model = editor.current?.getModel() ?? null
@@ -667,22 +673,29 @@ export function EditorArea({
               type="button"
               className="dc-tab-name"
               onClick={() => store.set(current => ({ ...current, active: path }))}
-              title={path}
+              title={path === SETTINGS_TAB ? 'Coder 设置' : path}
             >
-              {baseName(path)}
+              {path === SETTINGS_TAB ? '设置' : baseName(path)}
             </button>
             {pendingWrites[path] !== undefined && <span className="dc-tab-review" title="有 Agent 修改待确认" />}
             {dirty.has(path) && <span className="dc-tab-dirty" aria-label="未保存" />}
-            <button type="button" className="dc-tab-close" aria-label={`关闭 ${baseName(path)}`} onClick={() => close(path)}>×</button>
+            <button
+              type="button"
+              className="dc-tab-close"
+              aria-label={`关闭 ${path === SETTINGS_TAB ? '设置' : baseName(path)}`}
+              onClick={() => close(path)}
+            >
+              ×
+            </button>
           </div>
         ))}
         <span className="dc-spacer" />
-        {activePath !== undefined && !imageTab && (
+        {filePath !== undefined && !imageTab && (
           <button
             type="button"
             className="dc-iconbtn"
-            data-primary={dirty.has(activePath)}
-            onClick={() => void save(activePath)}
+            data-primary={dirty.has(filePath)}
+            onClick={() => void save(filePath)}
             title="保存 (Cmd/Ctrl+S)"
             aria-label="保存"
           >
@@ -690,44 +703,44 @@ export function EditorArea({
           </button>
         )}
       </div>
-      {activePath !== undefined && activeLanguage !== undefined && (
+      {filePath !== undefined && activeLanguage !== undefined && (
         <Breadcrumbs
           runtime={runtime}
           sessionId={sessionId}
-          path={activePath}
+          path={filePath}
           language={activeLanguage}
           previewable={activeLanguage === 'markdown' && !imageTab}
           previewing={previewing}
           image={imageTab}
-          change={changes.get(activePath)}
+          change={changes.get(filePath)}
           onOpen={(path) => { void open(path) }}
           onTogglePreview={() => setPreviewing(value => !value)}
           onLanguage={changeLanguage}
           onError={onError}
         />
       )}
-      {staleText !== undefined && activePath !== undefined && (
+      {staleText !== undefined && filePath !== undefined && (
         <div className="dc-banner" role="status">
-          <span>{baseName(activePath)} 同时被外部修改，本地有未保存编辑。</span>
+          <span>{baseName(filePath)} 同时被外部修改，本地有未保存编辑。</span>
           <span className="dc-spacer" />
-          <button type="button" className="dc-iconbtn" onClick={() => setDiffPath(activePath)}>
+          <button type="button" className="dc-iconbtn" onClick={() => setDiffPath(filePath)}>
             <Icon name="diff" />对比
           </button>
           <button
             type="button"
             className="dc-iconbtn"
             onClick={() => {
-              const model = modelFor(activePath, '', languageOf(activePath))
+              const model = modelFor(filePath, '', languageOf(filePath))
               model.setValue(staleText)
-              files.current.set(activePath, { version: '', saved: staleText })
+              files.current.set(filePath, { version: '', saved: staleText })
               setStale((current) => {
                 const next = { ...current }
-                delete next[activePath]
+                delete next[filePath]
                 return next
               })
               dirtyStore.set((current) => {
                 const next = new Set(current)
-                next.delete(activePath)
+                next.delete(filePath)
                 return next
               })
               onNotice('已载入磁盘版本，保存前请复核')
@@ -739,28 +752,42 @@ export function EditorArea({
       )}
       <div className="dc-editor-stack">
         <div ref={container} className="dc-editor" />
-        {activeImage !== undefined && activePath !== undefined && (
+        {activeImage !== undefined && filePath !== undefined && (
           <div className="dc-image" data-dsh-coder-image="">
-            <img src={activeImage} alt={baseName(activePath)} draggable={false} />
+            <img src={activeImage} alt={baseName(filePath)} draggable={false} />
           </div>
         )}
-        {previewing && activePath !== undefined && review === undefined && (
-          <PreviewPane path={activePath} source={previewSource} onError={onError} />
+        {previewing && filePath !== undefined && review === undefined && (
+          <PreviewPane path={filePath} source={previewSource} onError={onError} />
         )}
-        {activePath !== undefined && review !== undefined && (
+        {filePath !== undefined && review !== undefined && (
           <ChangeReview
-            key={`${activePath}#${review.version}`}
-            path={activePath}
-            local={bufferOf(activePath)}
-            disk={persistedProposal.current.get(activePath)?.text ?? review.disk}
-            onSettle={text => void settleReview(activePath, text)}
-            onEdit={text => persistProposal(activePath, text)}
-            onAcceptAll={text => acceptAll(activePath, text)}
-            onRejectAll={() => rejectAll(activePath)}
+            key={`${filePath}#${review.version}`}
+            path={filePath}
+            local={bufferOf(filePath)}
+            disk={persistedProposal.current.get(filePath)?.text ?? review.disk}
+            onSettle={text => void settleReview(filePath, text)}
+            onEdit={text => persistProposal(filePath, text)}
+            onAcceptAll={text => acceptAll(filePath, text)}
+            onRejectAll={() => rejectAll(filePath)}
           />
         )}
+        {settingsTab && (
+          <div className="dc-set-host">
+            <SettingsDialog
+              docked
+              runtime={runtime}
+              sessionId={sessionId}
+              onClose={() => close(SETTINGS_TAB)}
+              onOpenAgentSettings={() => {
+                close(SETTINGS_TAB)
+                runtime.chat.openSettings()
+              }}
+            />
+          </div>
+        )}
       </div>
-      {activePath === undefined && (
+      {filePath === undefined && !settingsTab && (
         <div className="dc-empty">
           <div className="dc-empty-title">{loading ? '正在载入…' : '没有打开的文件'}</div>
           <div>在左侧资源管理器选择文件，或按 <span className="dc-kbd">Cmd/Ctrl+S</span> 保存当前编辑。</div>

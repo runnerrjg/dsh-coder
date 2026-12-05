@@ -6,6 +6,7 @@
  * shipping Remotes do not expose: session-scoped file writes.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { userInfo } from 'node:os'
 import { isAbsolute, normalize, relative, sep } from 'node:path'
 import {
   CoderFileError,
@@ -26,6 +27,12 @@ import { gitStatus } from './host/vcs.ts'
 import { diffStats, revertPaths } from './host/changes.ts'
 import { AgentChangeTracker, countFileLines, readBaselineText } from './host/agentChanges.ts'
 import type { AgentChangeKind } from './host/agentChanges.ts'
+import { readCoderSettings, writeCoderSettings } from './host/coderConfig.ts'
+import { createRule, listRules, readRule, removeRule, writeRule } from './host/rules.ts'
+import { listSkills, readSkill, removeSkill, writeSkill } from './host/skills.ts'
+import { probeServer } from './host/mcpProbe.ts'
+import { installMcp, installSkill, listMarket } from './host/market.ts'
+import type { MarketKind } from './host/market.ts'
 
 /** Cordis plugin name, matching the inserted Loader row. */
 export const name = 'dsh-coder'
@@ -35,6 +42,18 @@ export const inject = ['webServer']
 
 /** Route prefix owned by this plugin. */
 export const ROUTE = '/dsh-coder/api'
+
+/** Login name the settings panel prints, with a neutral fallback. */
+function userName(): string {
+  const declared = process.env.USER ?? process.env.USERNAME
+  if (declared !== undefined && declared.trim() !== '') return declared.trim()
+  try {
+    const resolved = userInfo().username
+    return resolved === '' ? '当前用户' : resolved
+  } catch {
+    return '当前用户'
+  }
+}
 
 /**
  * The slice of the Host workspaceFiles service the code workbench needs.
@@ -94,6 +113,12 @@ interface CoderRequest {
   text?: unknown
   expectedVersion?: unknown
   paths?: unknown
+  settings?: unknown
+  name?: unknown
+  kind?: unknown
+  id?: unknown
+  query?: unknown
+  cursor?: unknown
 }
 
 /** Largest request body accepted, in bytes. */
@@ -130,6 +155,14 @@ function respond(res: ServerResponse, status: number, body: unknown): void {
 function requiredString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value === '') {
     throw new CoderFileError('bad-request', `${field} must be a non-empty string`)
+  }
+  return value
+}
+
+/** Read the catalog kind the market ops accept. */
+function marketKindOf(value: unknown): MarketKind {
+  if (value !== 'mcp' && value !== 'skill') {
+    throw new CoderFileError('bad-request', 'kind must be mcp or skill')
   }
   return value
 }
@@ -373,6 +406,98 @@ export function apply(ctx: HostContext, config: Partial<CoderFilesConfig> = {}):
           respond(res, 200, { ok: true, value: { reverted: await revertPaths(root, paths) } })
           return
         }
+        // ───── Coder Settings ─────
+        // The dialog owns one document per workspace (`.dsh-coder/settings.json`)
+        // plus the skill and rule folders below `.dsh-coder/`. None of these ops
+        // touches the Host's global MCP table, skill catalog or instruction chain.
+        case 'coder-get': {
+          // The panel names its owner, so the settings stay visibly scoped to
+          // the person whose login started this Host.
+          const document = await readCoderSettings(root, limits)
+          respond(res, 200, { ok: true, value: { ...document, user: userName() } })
+          return
+        }
+        case 'coder-save': {
+          const expectedVersion = typeof body.expectedVersion === 'string' ? body.expectedVersion : undefined
+          respond(res, 200, { ok: true, value: await writeCoderSettings(root, body.settings, expectedVersion, limits) })
+          return
+        }
+        case 'rules-list': {
+          respond(res, 200, { ok: true, value: { rules: await listRules(root, limits) } })
+          return
+        }
+        case 'rule-get': {
+          respond(res, 200, { ok: true, value: await readRule(root, requiredString(body.path, 'path'), limits) })
+          return
+        }
+        case 'rule-write': {
+          const text = typeof body.text === 'string' ? body.text : undefined
+          if (text === undefined) throw new CoderFileError('bad-request', 'text must be a string')
+          const expectedVersion = typeof body.expectedVersion === 'string' ? body.expectedVersion : undefined
+          respond(res, 200, { ok: true, value: await writeRule(root, requiredString(body.path, 'path'), text, expectedVersion, limits) })
+          return
+        }
+        case 'rule-create': {
+          const text = typeof body.text === 'string' ? body.text : ''
+          respond(res, 200, { ok: true, value: await createRule(root, requiredString(body.name, 'name'), text, limits) })
+          return
+        }
+        case 'rule-remove': {
+          await removeRule(root, requiredString(body.path, 'path'), limits)
+          respond(res, 200, { ok: true, value: {} })
+          return
+        }
+        case 'skills-list': {
+          const settings = await readCoderSettings(root, limits)
+          respond(res, 200, { ok: true, value: { skills: await listSkills(root, settings.settings.skills.enabled, limits) } })
+          return
+        }
+        case 'skill-get': {
+          respond(res, 200, { ok: true, value: await readSkill(root, requiredString(body.name, 'name'), limits) })
+          return
+        }
+        case 'skill-save': {
+          const text = typeof body.text === 'string' ? body.text : undefined
+          if (text === undefined) throw new CoderFileError('bad-request', 'text must be a string')
+          const expectedVersion = typeof body.expectedVersion === 'string' ? body.expectedVersion : undefined
+          respond(res, 200, {
+            ok: true,
+            value: await writeSkill(root, requiredString(body.name, 'name'), text, expectedVersion, limits),
+          })
+          return
+        }
+        case 'skill-remove': {
+          await removeSkill(root, requiredString(body.name, 'name'), limits)
+          respond(res, 200, { ok: true, value: {} })
+          return
+        }
+        case 'mcp-probe': {
+          const name = requiredString(body.name, 'name')
+          const settings = await readCoderSettings(root, limits)
+          const entry = settings.settings.mcp[name]
+          if (entry === undefined) throw new CoderFileError('not-found', `MCP 服务器 ${name} 不存在`)
+          respond(res, 200, { ok: true, value: await probeServer(root, entry) })
+          return
+        }
+        case 'market-list': {
+          const kind = marketKindOf(body.kind)
+          const query = typeof body.query === 'string' ? body.query : ''
+          const cursor = typeof body.cursor === 'string' && body.cursor !== '' ? body.cursor : undefined
+          respond(res, 200, { ok: true, value: { kind, ...await listMarket(root, kind, query, cursor, limits) } })
+          return
+        }
+        case 'market-install': {
+          const kind = marketKindOf(body.kind)
+          const id = requiredString(body.id, 'id')
+          if (kind === 'mcp') {
+            const installed = await installMcp(root, id, limits)
+            respond(res, 200, { ok: true, value: { kind, name: installed.name, entry: installed.entry } })
+            return
+          }
+          const installed = await installSkill(root, id, limits)
+          respond(res, 200, { ok: true, value: { kind, ...installed } })
+          return
+        }
         default: {
           throw new CoderFileError('bad-request', `Unknown operation ${op}`)
         }
@@ -381,7 +506,7 @@ export function apply(ctx: HostContext, config: Partial<CoderFilesConfig> = {}):
       if (error instanceof CoderFileError) {
         const status = error.code === 'bad-request' ? 400
           : error.code === 'not-found' ? 404
-            : error.code === 'outside-workspace' ? 403
+            : error.code === 'outside-workspace' || error.code === 'read-only' ? 403
               : error.code === 'version-conflict' ? 409 : 422
         respond(res, status, { ok: false, code: error.code, message: error.message })
         return

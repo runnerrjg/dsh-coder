@@ -95,7 +95,7 @@ export interface ChatPaneProps {
   onNewSession(): void
   /** Reveal one Session picked from the history menu. */
   onOpenSession(sessionId: string): void
-  /** Open the shipped Settings surface. */
+  /** Open the workbench's own Coder Settings dialog. */
   onOpenSettings(): void
 }
 
@@ -127,7 +127,7 @@ export function ChatPane({
         {useSessions === undefined
           ? null
           : <HistoryMenu useSessions={useSessions} sessionId={sessionId} onOpen={onOpenSession} />}
-        <button type="button" className="dc-iconbtn" onClick={onOpenSettings} title="设置" aria-label="设置">
+        <button type="button" className="dc-iconbtn" onClick={onOpenSettings} title="Coder 设置（MCP / 技能 / 规则）" aria-label="Coder 设置">
           <Icon name="settings" />
         </button>
       </div>

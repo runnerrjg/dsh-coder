@@ -16,9 +16,10 @@ import type { CodeEntryInjected } from './panel/CodeEntryButton.tsx'
 import { CodeModePanel } from './panel/CodeModePanel.tsx'
 import { CoderWorkspace } from './panel/CoderWorkspace.tsx'
 import { ChangeList } from './chat/ChangeList.tsx'
+import { TurnChanges } from './chat/TurnChanges.tsx'
 import { ShellCodeEntry } from './panel/ShellCodeEntry.tsx'
 import type { ShellCodeEntryInjected } from './panel/ShellCodeEntry.tsx'
-import { fragmentLabel, fragmentMention, fragmentQuote, fragmentRange } from './editor/fragment.ts'
+import { insertFragment } from './chat/addToChat.ts'
 import { installTranscriptFileBridge, type ResourceNavigator } from './panel/transcriptLinks.ts'
 import { createChatNavigation } from './panel/chatNavigation.ts'
 import { createServices } from './services.ts'
@@ -91,47 +92,15 @@ export function apply(ctx: ClientContext): void {
   // it is resolved lazily rather than declared as a required service.
   const workspaces = () => ctx.get('uiWorkspace') as WorkspaceNavigation | undefined
 
-  // "Add to conversation" inserts a structured `@path` chip: a file glyph and
-  // the file name, the way a reference looks in an IDE composer. The mention is
-  // only a path — the model reads the file with its own tools — so nothing is
-  // pasted into the input and the chip stays one short line.
+  // "Add to conversation" hands the composer a path, not a pasted listing: a
+  // reference inserts a `@path` chip (0.2.3) or types the same mention into an
+  // empty draft (0.2.2), and only an editor selection travels as a quote.
   const addToChat = (sessionId: string, fragment: ChatFragment): boolean => {
     const scope = ctx.sessions.scope?.(sessionId)
     if (scope === undefined) return false
     const conversation = scope.get('conversation') as ConversationServiceLike | undefined
     if (conversation === undefined) return false
-    const input = conversation.input.for(scope)
-
-    const mention = fragmentMention(fragment)
-    if (fragment.mode === 'reference' && mention !== undefined && input.addReferences !== undefined
-      && (input.canInsertReferences?.() ?? true)) {
-      const accepted = input.addReferences([{
-        source: 'reference',
-        ref: mention,
-        label: fragmentLabel(fragment),
-        appearance: fragment.kind === 'directory' ? 'folder' : 'file',
-        clipboardText: mention,
-      }])
-      if (accepted) {
-        input.focus()
-        return true
-      }
-    }
-
-    // Older clients have no reference chips: fall back to a quote whose chip is
-    // still one short line, with the code travelling in the quote body.
-    const accepted = input.insertQuote(fragmentQuote(fragment), {
-      label: fragmentLabel(fragment),
-      title: fragment.path,
-      // Only a real selection has a line range: a folder has none, and a whole
-      // path reference is spelled with a placeholder `1-1` the popover must not
-      // show as a lone "1".
-      ...(fragment.kind === 'directory' || fragment.mode === 'reference' ? {} : { detail: fragmentRange(fragment) }),
-      body: '',
-    })
-    if (!accepted) return false
-    input.focus()
-    return true
+    return insertFragment(conversation.input.for(scope), fragment)
   }
 
   const runtime = createServices(
@@ -199,6 +168,23 @@ export function apply(ctx: ClientContext): void {
         panelId: PANEL_ID,
       }),
     }, ChangeList as unknown as (props: never) => ReactNode)
+  })
+
+  // Under each closing answer: the files that answer wrote, with the Kind of
+  // change, the lines it moved, and a way into the editor's review. The card is
+  // per Turn — it reads that Turn's own tool rows — and it only renders while
+  // the workbench is the selected panel, since that is where the review lives.
+  ctx.slots.inject('conversation.chat.turnTail', function* () {
+    yield ctx.slots.register({
+      name: 'conversation.chat.turnTail',
+      id: `${PANEL_ID}.turnChanges`,
+      inject: (sessionId: string) => ({
+        runtime,
+        sessionId,
+        activePanel: ctx.layout.panelInfo,
+        panelId: PANEL_ID,
+      }),
+    }, TurnChanges as unknown as (props: never) => ReactNode)
   })
 
   // A blank Session hides its title row's utilities, and global panels (plugin

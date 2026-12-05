@@ -18,6 +18,7 @@ import type { Source } from '../types.ts'
 import { requestChangeSync } from '../panel/changeSync.ts'
 import { FileIcon } from '../ui/FileIcon.tsx'
 import { Icon } from '../ui/Icon.tsx'
+import { useWorkspaceRoot } from './workspaceRoot.ts'
 
 /** One rendered row of the list. */
 interface ChangeRow {
@@ -38,32 +39,7 @@ export interface ChangeListProps {
   readonly panelId: string
 }
 
-/** Workspace root of one Session, resolved the way the workbench resolves it. */
-function useWorkspaceRoot(runtime: CoderRuntime, sessionId: string): string {
-  const [fallback, setFallback] = useState('')
-  const root = useSyncExternalStore(
-    listener => runtime.sessions.list.subscribe(listener),
-    () => {
-      const summary = runtime.sessions.list.getSnapshot().byId[sessionId]
-      return summary?.projectionValues?.workingDirectory ?? summary?.cwd ?? ''
-    },
-    () => '',
-  )
-  useEffect(() => {
-    if (root !== '') {
-      setFallback('')
-      return
-    }
-    let cancelled = false
-    void runtime.files.root(sessionId).then((value) => {
-      if (!cancelled) setFallback(value)
-    }).catch(() => { /* the list simply stays hidden until a root resolves */ })
-    return () => { cancelled = true }
-  }, [runtime, sessionId, root])
-  return root !== '' ? root : fallback
-}
-
-/** Whether this row's path still differs from the baseline. */
+/** Sort order of the three kinds: a new file first, a removed one last. */
 const ORDER: Record<ChangeRow['kind'], number> = { added: 0, modified: 1, deleted: 2 }
 
 /**

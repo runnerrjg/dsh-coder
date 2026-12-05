@@ -16,6 +16,7 @@ import type {
 } from './types.ts'
 import type { ChatNavigation } from './panel/chatNavigation.ts'
 import type { FileChangeKind } from './store.ts'
+import { createSettingsClient, type SettingsClient } from './settings/api.ts'
 
 export type { FileChangeKind } from './store.ts'
 
@@ -50,7 +51,7 @@ interface HostEnvelope<T> {
 }
 
 /** Call the plugin's Host route. */
-async function callHost<T>(payload: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+export async function callHost<T>(payload: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   const response = await fetch(ROUTE, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -241,8 +242,9 @@ export function createServices(
   addToChat: (sessionId: string, fragment: ChatFragment) => boolean,
   installTranscriptFileBridge: () => void,
   chat: ChatNavigation,
-): CoderServices & { readonly files: FileClient } {
+): CoderServices & { readonly files: FileClient, readonly settings: SettingsClient } {
   const files = createFileClient(remote)
+  const settings = createSettingsClient()
   const paths = remote.session
   return {
     remote,
@@ -255,6 +257,7 @@ export function createServices(
     installTranscriptFileBridge,
     chat,
     files,
+    settings,
     async canReveal() {
       if (paths === undefined) return false
       try {

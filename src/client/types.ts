@@ -243,6 +243,23 @@ export interface SessionInputLike {
   addReferences?(references: readonly ComposerReferenceLike[]): boolean
   /** Whether {@link addReferences} can edit the draft right now. */
   canInsertReferences?(): boolean
+  /**
+   * Replace the whole draft with plain text. Present since 0.2.2, which has no
+   * chip insertion: the only way to hand a mention to an older composer.
+   */
+  setDraft?(text: string): void
+  /** Composer state, read before {@link setDraft} to refuse a losing replace. */
+  state?: Source<InputStateLike>
+  /** Surface a notice on the composer; absent when the client has no such face. */
+  notify?(level: 'info' | 'error', text: string): void
+}
+
+/** The composer fields a draft replacement has to respect. */
+export interface InputStateLike {
+  /** Clipboard projection of the draft; the mention appends to it. */
+  readonly draft: string
+  /** Submit plane; only a plain composer accepts a draft replacement. */
+  readonly phase?: 'plain' | 'adjudicating' | 'claimed' | 'submitting' | 'sending'
 }
 
 /** Conversation service as reached from one Session scope. */
@@ -298,6 +315,12 @@ export interface ConversationLike {
 export interface CoderServices {
   readonly remote: CoderRemote
   readonly sessions: SessionsLike
+  /**
+   * Coder-private settings (MCP / skills / rules). Typed at the call site in
+   * `settings/api.ts`; kept optional here so older compositions that only
+   * mount the editor still satisfy this contract.
+   */
+  readonly settings?: unknown
   openWorkspace(workspaceId: string, adopt: (sessionId: string) => void): void
   /** Return the main column to the Conversation. */
   openConversation(): void
