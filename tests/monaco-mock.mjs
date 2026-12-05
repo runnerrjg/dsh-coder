@@ -135,6 +135,8 @@ export const editor = {
     return model
   },
   getModel: uri => models.get(uri.toString()) ?? null,
+  /** Ruler lanes, as the real enum exposes them. */
+  OverviewRulerLane: { Left: 1, Center: 2, Right: 4, Full: 7 },
   /** Language changes land on the model, like the real editor. */
   setModelLanguage(model, language) { model.language = language },
   defineTheme(id, theme) { themes.push({ id, theme }) },

@@ -673,7 +673,20 @@ body[data-ds-dark-theme] .dc-root {
   color: var(--dsw-alias-label-primary, #e6e9ef);
   border-color: var(--dsw-alias-border-l2, #262b33);
 }
-.dc-tab-name { overflow: hidden; text-overflow: ellipsis; }
+/* The tab label is its own button so the close control stays separate; the
+   base styling lives here rather than inline, otherwise the inherited color
+   would override the working-tree decoration below. */
+.dc-tab-name {
+  max-width: 150px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* The tab strip mirrors the explorer: a changed file keeps its color even
    when the tab is the active one. */
 .dc-tab[data-change="added"] .dc-tab-name { color: var(--dsw-alias-state-success-primary, #73c991); }
@@ -773,6 +786,11 @@ body[data-ds-dark-theme] .dc-root {
   .dc-crumb-item:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary, #e6e9ef); }
 }
 .dc-crumb-item[data-current="true"] { color: var(--dsw-alias-label-secondary, #8a93a3); }
+/* The file at the end of the trail carries its working-tree color, so the
+   modification is visible even when the active tab sits past the strip edge. */
+.dc-crumb-item[data-change="added"] { color: var(--dsw-alias-state-success-primary, #73c991); }
+.dc-crumb-item[data-change="modified"] { color: var(--dsw-alias-state-warn-primary, #e2c08d); }
+.dc-crumb-item[data-change="deleted"] { color: var(--dsw-alias-state-error-primary, #c74e39); }
 .dc-crumb-item[aria-expanded="true"] { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary, #e6e9ef); }
 .dc-crumb-sep { opacity: 0.5; }
 .dc-crumb-menu {
@@ -1263,6 +1281,7 @@ body[data-ds-dark-theme] .dc-root {
 /* Agent write review: the inline diff plus a Keep/Undo pair that appears while
    the pointer is over a changed region. */
 .dc-review-count { font-size: 12px; color: var(--dsw-alias-label-secondary, #8a93a3); }
+
 .dc-review-actions {
   position: absolute;
   right: 22px;

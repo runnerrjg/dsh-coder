@@ -129,6 +129,11 @@ export interface FileClient {
   diffStat?(sessionId: string, paths: readonly string[], signal?: AbortSignal): Promise<Readonly<Record<string, ChangedFileStat>>>
   /** Restore the named files to their baseline; absent when the Host predates it. */
   revert?(sessionId: string, paths: readonly string[], signal?: AbortSignal): Promise<readonly string[]>
+  /**
+   * Text the agent's first write replaced, or null when the path has none.
+   * Absent when the Host predates the in-editor review.
+   */
+  baseline?(sessionId: string, path: string, signal?: AbortSignal): Promise<string | null>
 }
 
 /** Build the file client over the Remote face and the Host route. */
@@ -194,6 +199,10 @@ export function createFileClient(remote: CoderRemote): FileClient {
     async revert(sessionId, paths, signal) {
       const value = await callHost<{ reverted: readonly string[] }>({ op: 'revert', sessionId, paths }, signal)
       return value.reverted
+    },
+    async baseline(sessionId, path, signal) {
+      const value = await callHost<{ text: string | null }>({ op: 'baseline', sessionId, path }, signal)
+      return value.text
     },
     watch(sessionId, path, onChange) {
       const stream = remote.$stream<WorkspaceWatchFrame>({

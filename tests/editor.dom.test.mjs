@@ -56,7 +56,7 @@ const React = (await import('react')).default
 const { act } = React
 const { createRoot } = await import('react-dom/client')
 const { EditorArea } = await import(new URL('../.test-build-editor/editor/EditorArea.js', import.meta.url).href)
-const { editorScopeOf, tabsOf } = await import(new URL('../.test-build-editor/store.js', import.meta.url).href)
+const { dismissChanges, dismissedOf, editorScopeOf, markChanged, tabsOf } = await import(new URL('../.test-build-editor/store.js', import.meta.url).href)
 // Same URL the resolution hook hands to the editor, so this is the live module.
 const { instances, themes } = await import(new URL('./monaco-mock.mjs', import.meta.url).href)
 
@@ -96,6 +96,9 @@ function harness(sessionId, contents, options = {}) {
         calls.list.push(path)
         return { path, entries: options.list?.[path] ?? [] }
       },
+      // The Host keeps the text the first agent write replaced, which is what
+      // lets a file that was closed at write time open into the review.
+      baseline: async (_session, path) => options.baselines?.[path] ?? null,
     },
   }
   if (options.chat !== false) {
@@ -511,6 +514,72 @@ test('undoing a hunk writes the buffer back over the agent write', async () => {
     ['src/app.ts', 'line 1\nline 2\nline 3\n', 'v2'],
     'the write carries the version of the agent text it replaces',
   )
+  await h.unmount()
+})
+
+test('a file the agent wrote while it was closed opens into the review', async () => {
+  // sum.c: written by the agent before anyone opened it, so there is no buffer
+  // to compare against. The Host's baseline makes the diff reviewable on open.
+  const contents = { 'src/sum.c': 'int sum(int a, int b) {\n  return a + b;\n}\n' }
+  const h = harness('ed-review-closed', contents, { baselines: { 'src/sum.c': '' } })
+  markChanged(editorScopeOf('ed-review-closed', h.root), 'src/sum.c', 'added')
+
+  await h.render({ path: 'src/sum.c', nonce: 1 })
+  const review = h.container.querySelector('.dc-review')
+  assert.ok(review, 'the file opens into the diff, not a plain buffer')
+  assert.equal(h.container.querySelector('.dc-review-title')?.textContent, 'sum.c · Agent 修改')
+  assert.equal(h.container.querySelector('.dc-review-count')?.textContent, '1 处修改待确认',
+    'a new file shows its whole body as one added hunk')
+  const buffer = instances.findLast(instance => instance.container.closest('.dc-review') === null)
+  assert.equal(buffer.getModel().getValue(), '', 'the buffer starts on the pre-write text')
+  const added = instances.findLast(instance => instance.container.closest('.dc-review') !== null)
+  assert.equal(added.getModel().getValue(), contents['src/sum.c'],
+    'an added file is shown as its disk text, without a removed side to diff')
+  assert.equal(h.container.querySelector('.dc-tab-dirty'), null, 'the review is not an unsaved edit')
+
+  // The proposal is editable, the way an inline AI edit can be refined by hand,
+  // and a hand edit is written through on the spot rather than on a decision.
+  const edited = contents['src/sum.c'].replace('return a + b;', 'return a + b; // 手动补充')
+  await act(async () => { added.getModel().setValue(edited) })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)) })
+  await h.flush()
+  assert.deepEqual(h.calls.write.at(-1).slice(0, 2), ['src/sum.c', edited],
+    'typing in the review lands on disk without pressing 保留')
+
+  // The written text is now the review's proposal, so accepting writes nothing.
+  const writes = h.calls.write.length
+  await h.click([...h.container.querySelectorAll('.dc-review .dc-iconbtn')]
+    .find(node => node.textContent.includes('全部接受')))
+  await h.flush()
+  assert.equal(h.container.querySelector('.dc-review'), null, 'accepting closes the review')
+  assert.equal(h.calls.write.length, writes, 'an already written proposal needs no second write')
+
+  // A dismissed path was already accepted: opening it later stays plain.
+  await h.unmount()
+  const kept = harness('ed-review-closed-kept', contents, { baselines: { 'src/sum.c': '' } })
+  markChanged(editorScopeOf('ed-review-closed-kept', kept.root), 'src/sum.c', 'added')
+  dismissedOf(editorScopeOf('ed-review-closed-kept', kept.root)).set(new Set(['src/sum.c']))
+  await kept.render({ path: 'src/sum.c', nonce: 1 })
+  assert.equal(kept.container.querySelector('.dc-review'), null, 'an accepted change never reopens')
+  await kept.unmount()
+})
+
+test('accepting a file in the change list closes its review', async () => {
+  const contents = { 'src/app.ts': 'a\nb\n' }
+  const h = harness('ed-review-dismissed', contents)
+  await h.render({ path: 'src/app.ts', nonce: 1 })
+  const editor = instances.at(-1)
+  await h.writeExternally('src/app.ts', 'a\nB\n')
+  assert.ok(h.container.querySelector('.dc-review'), 'the agent write opens a review')
+
+  // 保留 in the change list dismisses the path: the review was decided there,
+  // so it must stop covering the editor and the buffer takes the kept text.
+  await act(async () => {
+    dismissChanges(editorScopeOf('ed-review-dismissed', h.root), ['src/app.ts'])
+  })
+  await h.flush()
+  assert.equal(h.container.querySelector('.dc-review'), null, 'the accepted change is not reviewed again')
+  assert.equal(editor.getModel().getValue(), 'a\nB\n', 'the buffer shows what was kept')
   await h.unmount()
 })
 

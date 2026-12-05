@@ -8,7 +8,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CoderRuntime } from '../services.ts'
 import { CoderError } from '../services.ts'
-import { baseName, changesOf, dirtyTabsOf, editorScopeOf, languageOf, provideEditorBridge, tabsOf, useStore } from '../store.ts'
+import {
+  baseName, changesOf, dismissedOf, dirtyTabsOf, editorScopeOf, languageOf, provideEditorBridge, tabsOf, useStore,
+} from '../store.ts'
 import { createEditor, disposeModel, ensureModel, isModelFor, modelFor, modelPath, monaco } from './monaco.ts'
 import { Breadcrumbs } from './Breadcrumbs.tsx'
 import { ChangeReview } from './ChangeReview.tsx'
@@ -65,10 +67,24 @@ export function EditorArea({
   const dirty = useStore(dirtyStore)
   // The same decorations the explorer shows, so a tab and its row agree.
   const changes = useStore(changesOf(scope))
+  const dismissed = useStore(dismissedOf(scope))
   const [stale, setStale] = useState<Readonly<Record<string, string>>>({})
   const [pendingWrites, setPendingWrites] = useState<Readonly<Record<string, PendingWrite>>>({})
   const pendingRef = useRef(pendingWrites)
   pendingRef.current = pendingWrites
+  // Versions whose review was already decided in this column, so closing and
+  // reopening a tab shows the settled text instead of the same diff again.
+  const settledReviews = useRef(new Map<string, string>())
+  // One write chain per path: text typed into a review is persisted as it is
+  // written, and a decision queued behind it must not race that version.
+  const writeChains = useRef(new Map<string, Promise<void>>())
+  // Texts this column wrote itself, so the watcher does not mistake a typed edit
+  // for an agent write and announce it. A few are kept because the filesystem
+  // event can arrive after a later keystroke already replaced the file.
+  const ownWrites = useRef(new Map<string, string[]>())
+  // Latest text and version a review's own hand edits produced, which is what
+  // its proposal compares and writes against from then on.
+  const persistedProposal = useRef(new Map<string, { text: string, version: string }>())
   const [diffPath, setDiffPath] = useState<string | undefined>(undefined)
   const [loading, setLoading] = useState(false)
   // Breadcrumbs own the view switches: rendered Markdown instead of source
@@ -88,6 +104,7 @@ export function EditorArea({
   const imagesRef = useRef<Readonly<Record<string, string>>>({})
   imagesRef.current = images
   const container = useRef<HTMLDivElement | null>(null)
+  const tabsRef = useRef<HTMLDivElement | null>(null)
   const editor = useRef<ReturnType<typeof createEditor> | null>(null)
   const files = useRef(new Map<string, FileState>())
   const watchers = useRef(new Map<string, () => void>())
@@ -100,6 +117,16 @@ export function EditorArea({
 
   const activeRef = useRef(activePath)
   activeRef.current = activePath
+
+  // A tab is appended at the end of the strip, so a file opened from the
+  // explorer or the change list can land past the right edge; keep the active
+  // one in view, which is also where its working-tree color is read.
+  useEffect(() => {
+    if (activePath === undefined) return
+    const tab = tabsRef.current?.querySelector<HTMLElement>('.dc-tab[data-active="true"]')
+    // Optional: non-browser renderers (tests) may not implement scrolling.
+    tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [activePath])
 
   // The editor instance outlives re-renders, so the action it registers reads
   // the current Session through a ref instead of a stale closure.
@@ -214,7 +241,18 @@ export function EditorArea({
       try {
         const disk = await runtime.files.read(sessionId, path)
         if (disk.version === state.version) return
+        // The user's own typing in the review was written through; treat it as
+        // part of the proposal instead of a new agent write to announce.
+        if (ownWrites.current.get(path)?.includes(disk.text) === true && pendingRef.current[path] !== undefined) {
+          // Only the version the watcher compares against moves: replacing the
+          // pending entry would remount the review under the caret.
+          files.current.set(path, { version: disk.version, saved: state.saved })
+          return
+        }
         callbacks.current.onFileChanged(path)
+        // A real agent write supersedes any hand edit this column persisted.
+        persistedProposal.current.delete(path)
+        ownWrites.current.delete(path)
         const model = editor.current?.getModel() ?? null
         // While a review is open the buffer may hold already-accepted hunks, so
         // the difference from the saved text is the review's, not a user edit.
@@ -251,6 +289,24 @@ export function EditorArea({
     watchers.current.set(path, dispose)
   }, [runtime, sessionId])
 
+  /**
+   * Text the agent's first write replaced, when this path still has a change
+   * the user has not accepted or dismissed yet.
+   * @param path - workspace-relative path about to be opened.
+   * @returns the baseline, or undefined when no review should open.
+   */
+  const reviewBaseline = useCallback(async (path: string): Promise<string | undefined> => {
+    if (changesOf(scope).getSnapshot().get(path) === undefined) return undefined
+    if (dismissedOf(scope).getSnapshot().has(path)) return undefined
+    const baseline = runtime.files.baseline
+    if (baseline === undefined) return undefined
+    try {
+      return (await baseline(sessionId, path)) ?? undefined
+    } catch {
+      return undefined
+    }
+  }, [runtime, sessionId, scope])
+
   const open = useCallback(async (path: string, activate = true) => {
     if (activate) {
       store.set((current) => {
@@ -270,8 +326,22 @@ export function EditorArea({
         return
       }
       const file = await runtime.files.read(sessionId, path)
-      files.current.set(path, { version: file.version, saved: file.text })
-      modelFor(path, file.text, languagesRef.current[path] ?? languageOf(path))
+      const language = languagesRef.current[path] ?? languageOf(path)
+      // A file the agent changed while it was closed opens straight into the
+      // review: the buffer starts on the text the write replaced, so the inline
+      // diff and its Keep/Undo pair are the same ones an open buffer gets.
+      const baseline = settledReviews.current.get(path) === file.version
+        ? undefined
+        : await reviewBaseline(path)
+      if (baseline !== undefined && baseline !== file.text) {
+        files.current.set(path, { version: file.version, saved: baseline })
+        modelFor(path, baseline, language)
+        persistedProposal.current.delete(path)
+        setPendingWrites(current => ({ ...current, [path]: { disk: file.text, version: file.version } }))
+      } else {
+        files.current.set(path, { version: file.version, saved: file.text })
+        modelFor(path, file.text, language)
+      }
       // A load writes the model outside the editor's change stream, so the
       // rendered view has to be told the buffer it shows is now filled in.
       setRevision(value => value + 1)
@@ -287,7 +357,7 @@ export function EditorArea({
     } finally {
       setLoading(false)
     }
-  }, [runtime, sessionId, store, watchFile])
+  }, [runtime, sessionId, store, watchFile, reviewBaseline])
 
   useEffect(() => {
     if (openTarget !== undefined) void open(openTarget.path)
@@ -329,6 +399,8 @@ export function EditorArea({
       delete next[path]
       return next
     })
+    persistedProposal.current.delete(path)
+    ownWrites.current.delete(path)
     setPendingWrites((current) => {
       if (current[path] === undefined) return current
       const next = { ...current }
@@ -402,6 +474,43 @@ export function EditorArea({
   }, [dirtyStore])
 
   /**
+   * Persist text the user typed into a review, so a manual edit lands as it is
+   * written instead of waiting for 保留.
+   *
+   * Writes for one path are chained: the review's proposal and the disk version
+   * it replaces have to move together, or the next edit would be rejected for a
+   * stale version.
+   */
+  const persistProposal = useCallback((path: string, text: string): Promise<void> => {
+    const previous = writeChains.current.get(path) ?? Promise.resolve()
+    const next = previous.catch(() => {}).then(async () => {
+      const review = pendingRef.current[path]
+      const state = files.current.get(path)
+      const current = persistedProposal.current.get(path)
+      if (review === undefined || state === undefined || text === (current?.text ?? review.disk)) return
+      try {
+        const own = ownWrites.current.get(path) ?? []
+        if (!own.includes(text)) own.push(text)
+        if (own.length > 4) own.shift()
+        ownWrites.current.set(path, own)
+        const result = await runtime.files.write(sessionId, path, text, current?.version ?? review.version)
+        // The proposal the review shows is now what disk holds. It lives beside
+        // the pending entry instead of inside it: replacing that state would
+        // rebuild the review editor and drop the caret on every pause.
+        persistedProposal.current.set(path, { text, version: result.version })
+        // The buffer still holds the pre-agent baseline, so only the version the
+        // watcher compares against moves.
+        files.current.set(path, { version: result.version, saved: state.saved })
+        settledReviews.current.set(path, result.version)
+      } catch (error) {
+        callbacks.current.onError(error instanceof CoderError ? error.message : String(error))
+      }
+    })
+    writeChains.current.set(path, next)
+    return next
+  }, [runtime, sessionId])
+
+  /**
    * Write back the text the review's decisions produced.
    *
    * A review that ends on the agent's text needs no write at all: the Host
@@ -410,21 +519,34 @@ export function EditorArea({
    * written from the buffer's baseline so disk and editor agree again.
    */
   const settleReview = useCallback(async (path: string, text: string): Promise<void> => {
+    // Typing in the review is written through as it happens; a decision must
+    // wait for that write, or it would conflict with the version it produced.
+    const writing = writeChains.current.get(path)
+    if (writing !== undefined) await writing.catch(() => {})
     const review = pendingRef.current[path]
     const state = files.current.get(path)
     if (review === undefined || state === undefined) return
+    // Hand edits were written through, so the review's proposal and disk are
+    // already the same text and version.
+    const persisted = persistedProposal.current.get(path)
+    const diskText = persisted?.text ?? review.disk
+    const diskVersion = persisted?.version ?? review.version
     modelFor(path, text, languagesRef.current[path] ?? languageOf(path))
     try {
-      if (text === review.disk) {
-        files.current.set(path, { version: review.version, saved: review.disk })
+      if (text === diskText) {
+        files.current.set(path, { version: diskVersion, saved: diskText })
+        settledReviews.current.set(path, diskVersion)
       } else {
-        const result = await runtime.files.write(sessionId, path, text, review.version)
+        const result = await runtime.files.write(sessionId, path, text, diskVersion)
         files.current.set(path, { version: result.version, saved: text })
+        settledReviews.current.set(path, result.version)
       }
+      persistedProposal.current.delete(path)
+      ownWrites.current.delete(path)
       clearPending(path)
       clearDirty(path)
       setRevision(value => value + 1)
-      callbacks.current.onNotice(text === review.disk
+      callbacks.current.onNotice(text === diskText
         ? `已接受 ${baseName(path)} 的全部修改`
         : text === state.saved
           ? `已放弃 ${baseName(path)} 的 Agent 修改`
@@ -434,11 +556,10 @@ export function EditorArea({
     }
   }, [runtime, sessionId, clearDirty, clearPending])
 
-  /** Take the whole agent version at once. */
-  const acceptAll = useCallback((path: string): void => {
-    const review = pendingRef.current[path]
-    if (review === undefined) return
-    void settleReview(path, review.disk)
+  /** Take the proposal at once, including text the user typed into the review. */
+  const acceptAll = useCallback((path: string, text: string): void => {
+    if (pendingRef.current[path] === undefined) return
+    void settleReview(path, text)
   }, [settleReview])
 
   /** Keep the buffer's lines everywhere, restoring the file on disk. */
@@ -447,6 +568,40 @@ export function EditorArea({
     if (state === undefined) return
     void settleReview(path, state.saved)
   }, [settleReview])
+
+  /**
+   * Close a review whose change is gone from the list.
+   *
+   * An accepted or reverted file has nothing left to decide, so the buffer takes
+   * whatever disk now holds instead of the review's proposal: accepting keeps the
+   * agent text, reverting restores the baseline, and this column follows both.
+   */
+  const dropReview = useCallback(async (path: string): Promise<void> => {
+    const writing = writeChains.current.get(path)
+    if (writing !== undefined) await writing.catch(() => {})
+    if (pendingRef.current[path] === undefined) return
+    try {
+      const disk = await runtime.files.read(sessionId, path)
+      modelFor(path, disk.text, languagesRef.current[path] ?? languageOf(path))
+      files.current.set(path, { version: disk.version, saved: disk.text })
+      settledReviews.current.set(path, disk.version)
+      persistedProposal.current.delete(path)
+      ownWrites.current.delete(path)
+      clearPending(path)
+      clearDirty(path)
+      setRevision(value => value + 1)
+    } catch (error) {
+      callbacks.current.onError(error instanceof CoderError ? error.message : String(error))
+    }
+  }, [runtime, sessionId, clearDirty, clearPending])
+
+  // Accepting in the change list dismisses the file: the review has been decided
+  // elsewhere, so it must not keep sitting over the editor.
+  useEffect(() => {
+    for (const path of Object.keys(pendingWrites)) {
+      if (dismissed.has(path)) void dropReview(path)
+    }
+  }, [pendingWrites, dismissed, dropReview])
 
   /** Buffer text of one path, without touching its model. */
   const bufferOf = (path: string): string => {
@@ -498,7 +653,7 @@ export function EditorArea({
 
   return (
     <div className="dc-editor-wrap">
-      <div className="dc-tabs" role="tablist" aria-label="打开的编辑器">
+      <div className="dc-tabs" role="tablist" aria-label="打开的编辑器" ref={tabsRef}>
         {tabs.paths.map(path => (
           <div
             key={path}
@@ -511,7 +666,6 @@ export function EditorArea({
             <button
               type="button"
               className="dc-tab-name"
-              style={{ border: 0, background: 'transparent', color: 'inherit', font: 'inherit', cursor: 'pointer', maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis' }}
               onClick={() => store.set(current => ({ ...current, active: path }))}
               title={path}
             >
@@ -545,6 +699,7 @@ export function EditorArea({
           previewable={activeLanguage === 'markdown' && !imageTab}
           previewing={previewing}
           image={imageTab}
+          change={changes.get(activePath)}
           onOpen={(path) => { void open(path) }}
           onTogglePreview={() => setPreviewing(value => !value)}
           onLanguage={changeLanguage}
@@ -594,11 +749,13 @@ export function EditorArea({
         )}
         {activePath !== undefined && review !== undefined && (
           <ChangeReview
+            key={`${activePath}#${review.version}`}
             path={activePath}
             local={bufferOf(activePath)}
-            disk={review.disk}
+            disk={persistedProposal.current.get(activePath)?.text ?? review.disk}
             onSettle={text => void settleReview(activePath, text)}
-            onAcceptAll={() => acceptAll(activePath)}
+            onEdit={text => persistProposal(activePath, text)}
+            onAcceptAll={text => acceptAll(activePath, text)}
             onRejectAll={() => rejectAll(activePath)}
           />
         )}

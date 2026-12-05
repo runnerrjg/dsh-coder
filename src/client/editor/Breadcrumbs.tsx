@@ -11,6 +11,7 @@ import type { CoderRuntime } from '../services.ts'
 import { CoderError } from '../services.ts'
 import type { DirectoryEntry } from '../types.ts'
 import { entryType } from '../types.ts'
+import type { FileChangeKind } from '../store.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { EDITOR_LANGUAGES, languageLabel } from './languages.ts'
 
@@ -32,6 +33,8 @@ export interface BreadcrumbsProps {
   readonly previewing: boolean
   /** The tab paints a picture, so the language of a text buffer does not apply. */
   readonly image?: boolean
+  /** Working-tree decoration of the active file, mirroring the tab strip. */
+  readonly change?: FileChangeKind | undefined
   onOpen(path: string): void
   onTogglePreview(): void
   onLanguage(language: string): void
@@ -56,7 +59,7 @@ function orderEntries(entries: readonly DirectoryEntry[]): readonly DirectoryEnt
  */
 export function Breadcrumbs(props: BreadcrumbsProps) {
   const {
-    runtime, sessionId, path, language, previewable, previewing, image = false, onOpen, onTogglePreview, onLanguage, onError,
+    runtime, sessionId, path, language, previewable, previewing, image = false, change, onOpen, onTogglePreview, onLanguage, onError,
   } = props
   const [menu, setMenu] = useState<CrumbMenu | null>(null)
   const [entries, setEntries] = useState<readonly DirectoryEntry[] | null>(null)
@@ -156,6 +159,7 @@ export function Breadcrumbs(props: BreadcrumbsProps) {
                 type="button"
                 className="dc-crumb-item"
                 data-current={isLast || undefined}
+                data-change={isLast ? change : undefined}
                 aria-haspopup="menu"
                 aria-expanded={open}
                 title={own}

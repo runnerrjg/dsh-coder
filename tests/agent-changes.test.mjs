@@ -32,7 +32,7 @@ execFileSync(
   { cwd: root, stdio: 'pipe' },
 )
 
-const { AgentChangeTracker, countFileLines } = await import(
+const { AgentChangeTracker, countFileLines, readBaselineText } = await import(
   new URL('../.test-build-agent-changes/agentChanges.js', import.meta.url).href
 )
 
@@ -88,4 +88,26 @@ test('countFileLines counts real files and skips binary ones', async () => {
   await writeFile(binary, Buffer.from([0x00, 0x01, 0x02]))
   assert.equal(await countFileLines(binary), undefined, 'a binary file has no line count')
   assert.equal(await countFileLines(join(dir, 'missing.txt')), undefined)
+})
+
+test('only the first write keeps the text it replaced', () => {
+  const tracker = new AgentChangeTracker()
+  tracker.record('s1', '/repo/a.ts', 'modified', 2, 3, 'old\n')
+  tracker.record('s1', '/repo/a.ts', 'modified', 3, 4, 'newer\n')
+  assert.equal(tracker.baseline('s1', '/repo/a.ts'), 'old\n', 'later writes never overwrite the baseline')
+  assert.equal(tracker.has('s1', '/repo/a.ts'), true)
+  assert.equal(tracker.has('s1', '/repo/b.ts'), false)
+  assert.equal(tracker.baseline('s1', '/repo/b.ts'), undefined)
+  assert.deepEqual(tracker.list('s1'), [{ path: '/repo/a.ts', kind: 'modified', before: 2, after: 4 }],
+    'the list never carries the baseline text')
+})
+
+test('readBaselineText reports the pre-write text, empty for a new file', async () => {
+  const existing = join(dir, 'baseline.txt')
+  await writeFile(existing, 'before\n')
+  assert.equal(await readBaselineText(existing), 'before\n')
+  assert.equal(await readBaselineText(join(dir, 'never-written.txt')), '', 'a missing file started empty')
+  const binary = join(dir, 'baseline.bin')
+  await writeFile(binary, Buffer.from([0x00, 0x01]))
+  assert.equal(await readBaselineText(binary), undefined, 'binary text cannot back a review')
 })

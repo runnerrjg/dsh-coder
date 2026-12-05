@@ -46,7 +46,7 @@ const { act } = React
 const { createRoot } = await import('react-dom/client')
 const { Explorer } = await import(new URL('../.test-build/explorer/Explorer.js', import.meta.url).href)
 const { OpenEditors } = await import(new URL('../.test-build/explorer/OpenEditors.js', import.meta.url).href)
-const { changesOf, tabsOf, dirtyTabsOf, provideEditorBridge } = await import(new URL('../.test-build/store.js', import.meta.url).href)
+const { changesOf, editorScopeOf, markChanged, tabsOf, dirtyTabsOf, provideEditorBridge } = await import(new URL('../.test-build/store.js', import.meta.url).href)
 
 after(() => rmSync(out, { recursive: true, force: true }))
 
@@ -129,6 +129,20 @@ test('directories expand lazily and files open', async () => {
   assert.deepEqual(h.calls.open, ['src/main.ts'], 'file click opens the path')
 
   assert.equal(rowByText(h.container, '.hidden'), undefined, 'hidden names stay out by default')
+  h.root.unmount()
+})
+
+test('a file the agent creates reloads the folder it landed in', async () => {
+  const h = harness('s-refresh')
+  await h.render()
+  await h.click(rowByText(h.container, 'src'))
+  const before = h.calls.list.filter(path => path === 'src').length
+  // The workspace watcher never sees the agent's own writes, so the polled
+  // change set is what has to bring a new file onto the tree.
+  await act(async () => { markChanged(editorScopeOf('s-refresh', '/repo'), 'src/mul.c', 'added') })
+  await h.flush()
+  assert.equal(h.calls.list.filter(path => path === 'src').length, before + 1,
+    'the folder holding the new path is listed again')
   h.root.unmount()
 })
 

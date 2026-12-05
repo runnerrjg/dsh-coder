@@ -8,10 +8,18 @@
  * puts the buffer's lines back into the proposal, and either way that hunk
  * leaves the diff. The file is written once, when no hunk is left, so a partial
  * review never leaves a half-saved file behind.
+ *
+ * The proposal is editable: the agent's side is a normal editor, and text typed
+ * into it is written through as it is typed, so a hand fix lands on disk right
+ * away; Keep only adopts the text that is already there.
+ *
+ * A file the agent created has nothing on the removed side: diffing it against
+ * an empty document would paint one phantom removed line, so its whole body is
+ * shown as a single added block instead.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { baseName, languageOf } from '../store.ts'
-import { createDiffEditor, modelFor, monaco } from './monaco.ts'
+import { createDiffEditor, createEditor, modelFor, monaco } from './monaco.ts'
 import { Icon } from '../ui/Icon.tsx'
 
 /** Props of the review overlay. */
@@ -24,8 +32,10 @@ export interface ChangeReviewProps {
   readonly disk: string
   /** Hand back the file text every decision produced, once all are decided. */
   onSettle(text: string): void
-  /** Take the whole disk version. */
-  onAcceptAll(): void
+  /** Persist text typed into the proposal, so manual edits land as written. */
+  onEdit(text: string): Promise<void>
+  /** Take the proposal as it stands, including text the user typed into it. */
+  onAcceptAll(text: string): void
   /** Drop the agent's edit and put the buffer back on disk. */
   onRejectAll(): void
 }
@@ -77,7 +87,7 @@ export function revertHunk(modified: string, original: string, change: monaco.ed
 }
 
 /** Full-area review surface over the editor column. */
-export function ChangeReview({ path, local, disk, onSettle, onAcceptAll, onRejectAll }: ChangeReviewProps) {
+export function ChangeReview({ path, local, disk, onSettle, onEdit, onAcceptAll, onRejectAll }: ChangeReviewProps) {
   const container = useRef<HTMLDivElement | null>(null)
   const [count, setCount] = useState<number | undefined>(undefined)
   const [visible, setVisible] = useState(false)
@@ -85,20 +95,125 @@ export function ChangeReview({ path, local, disk, onSettle, onAcceptAll, onRejec
   // one left when the pointer has not picked a hunk yet.
   const target = useRef<monaco.editor.ILineChange | undefined>(undefined)
   const decide = useRef<(kind: 'keep' | 'undo') => void>(() => {})
+  // The proposal as it stands, which includes anything the user typed into the
+  // agent's text: the review is editable the way an inline AI edit is.
+  const proposal = useRef<() => string>(() => disk)
   const settle = useRef(onSettle)
   settle.current = onSettle
+  const edit = useRef(onEdit)
+  edit.current = onEdit
 
   // The diff is built once per review; decisions move the two sides towards
   // each other instead of rebuilding the editor, so hover targets stay stable.
   useEffect(() => {
     const element = container.current
     if (element === null) return
+
+    // Hand edits are written through after a short pause, so a fix lands on disk
+    // without pressing 保留. Writes for the review are chained by the parent, so
+    // here only the last burst has to be kept.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let writing = false
+    let queued: string | undefined
+    const pump = async (): Promise<void> => {
+      while (queued !== undefined) {
+        const next = queued
+        queued = undefined
+        writing = true
+        try {
+          await edit.current(next)
+        } finally {
+          writing = false
+        }
+      }
+    }
+    const schedule = (text: string): void => {
+      queued = text
+      if (writing) return
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = undefined
+        void pump()
+      }, 200)
+    }
+    /** Flush a last keystroke when the review goes away before the pause ends. */
+    const stop = (): void => {
+      if (timer !== undefined) clearTimeout(timer)
+      timer = undefined
+      const last = queued
+      queued = undefined
+      if (last !== undefined) void edit.current(last)
+    }
+
+    if (local === '') {
+      // A file the agent created has no side to delete from: diffing it against
+      // an empty document still paints one phantom removed line, so its whole
+      // body is presented as a single added block instead.
+      const editor = createEditor(element)
+      editor.updateOptions({ renderLineHighlight: 'none' })
+      const model = modelFor(`${path}#review-disk`, disk, languageOf(path))
+      editor.setModel(model)
+      // The block covers whatever the file holds: the user may add lines here,
+      // and the trailing newline is a break, not a line of its own.
+      let painted: monaco.editor.IEditorDecorationsCollection | undefined
+      const paint = (): void => {
+        const text = model.getValue()
+        const lines = text.split('\n').length
+        const lastLine = text.endsWith('\n') ? Math.max(1, lines - 1) : lines
+        const decorations = [{
+          range: { startLineNumber: 1, startColumn: 1, endLineNumber: lastLine, endColumn: 1 },
+          // The built-in insert classes are the same ones the diff editor paints
+          // its added lines with, so the block matches a real diff and follows
+          // whatever theme colors the Host provides.
+          options: {
+            isWholeLine: true,
+            className: 'line-insert',
+            marginClassName: 'gutter-insert',
+            overviewRuler: {
+              color: 'rgba(63, 185, 80, 0.9)',
+              position: monaco.editor.OverviewRulerLane.Full,
+            },
+          },
+        }]
+        if (painted === undefined) painted = editor.createDecorationsCollection?.(decorations)
+        else painted.set(decorations)
+      }
+      paint()
+      const content = model.onDidChangeContent?.(() => {
+        paint()
+        schedule(model.getValue())
+      })
+      // The whole file is the one hunk, so the floating pair decides all of it.
+      proposal.current = () => model.getValue()
+      decide.current = (kind) => { settle.current(kind === 'keep' ? model.getValue() : local) }
+      const move = editor.onMouseMove?.(() => setVisible(true))
+      setCount(1)
+      return () => {
+        stop()
+        content?.dispose()
+        move?.dispose()
+        painted?.clear()
+        editor.dispose()
+        model.dispose()
+      }
+    }
     const editor = createDiffEditor(element, true)
     const language = languageOf(path)
     const original = modelFor(`${path}#review-buffer`, local, language)
     const modified = modelFor(`${path}#review-disk`, disk, language)
     editor.setModel({ original, modified })
     const modifiedEditor = editor.getModifiedEditor()
+    // The agent's side is the proposal, so it is the side the user may refine:
+    // typing here edits what Keep will write, and the diff follows live.
+    modifiedEditor.updateOptions({ readOnly: false, domReadOnly: false })
+    proposal.current = () => modified.getValue()
+    // Only typing is written through here; a hunk undone from the floating pair
+    // is a decision, and the settle that follows owns the write.
+    let internal = false
+    const edited = modified.onDidChangeContent?.(() => {
+      if (internal) return
+      schedule(modified.getValue())
+    })
     let pending: monaco.editor.ILineChange[] = []
     let decided = false
     let settled = false
@@ -129,7 +244,9 @@ export function ChangeReview({ path, local, disk, onSettle, onAcceptAll, onRejec
         original.setValue(mergeHunk(original.getValue(), modified.getValue(), change))
       } else {
         // The proposal takes the buffer's lines back, so the hunk disappears.
+        internal = true
         modified.setValue(revertHunk(modified.getValue(), original.getValue(), change))
+        internal = false
       }
       // Monaco recomputes the diff off the model change; read it once the edit
       // has landed instead of waiting only for the next diff event.
@@ -155,13 +272,18 @@ export function ChangeReview({ path, local, disk, onSettle, onAcceptAll, onRejec
     })
     refresh()
     return () => {
+      stop()
+      edited?.dispose()
       subscription.dispose()
       moveSubscription?.dispose()
       editor.dispose()
       original.dispose()
       modified.dispose()
     }
-  }, [path, local, disk])
+    // `local` and `disk` are mount-time inputs: the parent remounts the review
+    // when its version moves, and a write-through of hand edits must not rebuild
+    // the editor under the caret.
+  }, [path])
 
   const hide = useCallback(() => {
     setVisible(false)
@@ -181,8 +303,8 @@ export function ChangeReview({ path, local, disk, onSettle, onAcceptAll, onRejec
           type="button"
           className="dc-iconbtn"
           data-primary="true"
-          onClick={onAcceptAll}
-          title="接受这个文件的全部修改"
+          onClick={() => onAcceptAll(proposal.current())}
+          title="接受这个文件的全部修改（含手动改动）"
         >
           全部接受
         </button>

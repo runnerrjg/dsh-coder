@@ -19,11 +19,12 @@ import {
   removePath,
   statFile,
   writeFile,
+  internals,
   type CoderFilesConfig,
 } from './host/files.ts'
 import { gitStatus } from './host/vcs.ts'
 import { diffStats, revertPaths } from './host/changes.ts'
-import { AgentChangeTracker, countFileLines } from './host/agentChanges.ts'
+import { AgentChangeTracker, countFileLines, readBaselineText } from './host/agentChanges.ts'
 import type { AgentChangeKind } from './host/agentChanges.ts'
 
 /** Cordis plugin name, matching the inserted Loader row. */
@@ -211,13 +212,18 @@ export function apply(ctx: HostContext, config: Partial<CoderFilesConfig> = {}):
     const absolute = sessionId === undefined ? undefined : intentPath(target)
     // Counted before the write, so an existing file keeps its baseline lines.
     const before = absolute === undefined ? undefined : await countFileLines(absolute)
+    // The review has to show what the write replaced even when the file was not
+    // open, so the first mutation keeps the text it is about to overwrite.
+    const baseline = absolute === undefined || sessionId === undefined || tracker.has(sessionId, absolute)
+      ? undefined
+      : await readBaselineText(absolute)
     const result = await next()
     if (sessionId !== undefined && absolute !== undefined) {
       const kind: AgentChangeKind = mode === 'delete'
         ? 'deleted'
         : before === undefined ? 'added' : 'modified'
       const after = mode === 'delete' ? undefined : await countFileLines(absolute)
-      tracker.record(sessionId, absolute, kind, before, after)
+      tracker.record(sessionId, absolute, kind, before, after, baseline)
     }
     return result
   }
@@ -342,6 +348,14 @@ export function apply(ctx: HostContext, config: Partial<CoderFilesConfig> = {}):
             }
           })
           respond(res, 200, { ok: true, value: { files } })
+          return
+        }
+        case 'baseline': {
+          // Text the agent's first write replaced. The editor opens a file that
+          // was closed at write time against it, so the review still shows what
+          // changed instead of only the newest text.
+          const absolute = internals.resolveTarget(root, requiredString(body.path, 'path'), limits)
+          respond(res, 200, { ok: true, value: { text: tracker.baseline(sessionId, absolute) ?? null } })
           return
         }
         case 'diffstat': {

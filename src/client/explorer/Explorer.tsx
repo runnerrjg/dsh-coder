@@ -212,6 +212,28 @@ export function Explorer({
     }
   }, [load, watch])
 
+  // The agent's writes land through the Host's file tools, which the workspace
+  // watcher does not report, so a created or removed file would stay invisible
+  // until something else refreshed the folder. The change set is polled anyway:
+  // reload the folders it touched whenever its paths move.
+  const seenChanges = useRef(changes)
+  useEffect(() => {
+    const previous = seenChanges.current
+    if (previous === changes) return
+    seenChanges.current = changes
+    const dirs = new Set<string>()
+    for (const [path, kind] of changes) {
+      if (previous.get(path) !== kind) dirs.add(parentOf(path))
+    }
+    for (const path of previous.keys()) {
+      if (!changes.has(path)) dirs.add(parentOf(path))
+    }
+    for (const dir of dirs) {
+      // Only folders the user has actually opened are mounted to reload.
+      if (listing[dir] !== undefined) void load(dir)
+    }
+  }, [changes, listing, load])
+
   // The editor's active tab also selects its row, and a row click selects in
   // the tree even when it does not open an editor (directories). A file opened
   // from somewhere else — a conversation link, a breadcrumb — is revealed the

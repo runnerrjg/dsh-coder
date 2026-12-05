@@ -1,118 +1,130 @@
 # dsh-coder
 
-为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 增加一个类 VS Code 的**代码模式**工作台：左侧资源管理器、中间 Monaco 多标签编辑器与终端、右侧官方 Agent 对话面板。
+English | [简体中文](./README.zh.md)
 
-它作为独立的树外（out-of-tree）插件发布，不修改 dsh 任何既有包，安装后从侧边栏进入代码模式，退出即回到原来的对话界面。
+A VS Code-like **code mode** workbench for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness): explorer on the left, Monaco multi-tab editor and terminal in the middle, the official agent conversation on the right.
 
-## 功能
+It ships as a standalone out-of-tree plugin and modifies no existing dsh package. Enter code mode from the sidebar, leave it to return to the conversation interface you had.
 
-- **三栏工作台**：资源管理器 / 编辑器 / 对话，列宽可拖拽、双击复位，布局记忆在 `localStorage`。
-- **Monaco 编辑器**：多标签、语法高亮、查找替换、撤销重做、未保存标记、`Cmd/Ctrl+S` 保存、编辑基线冲突提示；标签属于**工作区**——同一个工作区里新建会话或切换历史会话，打开的文件、当前标签与未保存标记都保持不变。
-- **图片预览**：`png/jpg/jpeg/gif/webp/avif/bmp/ico/svg` 直接渲染图片（不从源码文本打开），透明图带棋盘格背景；对话里点图片文件链接即可看到图，这类标签没有保存与语言模式。
-- **资源管理器（VS Code 形态）**：标题栏工具栏（新建文件 / 新建文件夹 / 刷新 / 全部折叠 / 更多菜单）；可折叠的「打开的编辑器」区；根文件夹行；22px 行高、每级 8px 缩进参考线与类型着色的文件图标；聚焦树后直接键入即可按名称过滤（匹配高亮、目录显示匹配数、`Esc` 清除）；按会话工作区懒加载，目录级 `changes` 订阅自动刷新（折叠即取消）；Agent 生成或修改的文件按 VS Code 工作树着色——新增绿色 `A`、修改黄色 `M`、删除红色 `D`，标签页与「打开的编辑器」同步同样的颜色；有 Git 时以 `git status` 为基线（提交后标记消失），没有 Git 新建的空工程则把目录里出现的所有文件都按新增着色；保留右键菜单、行内重命名、删除、复制/剪切/粘贴；窄窗口折叠为 48px 图标栏，hover 展开浮层。
-- **对话面板**：通过官方 `conversation.content` Component Factory 以 `embedded` 变体复用，流式回复、工具调用卡片、输入框、模型选择都是原生实现。
-- **文件修改列表**：挂载在 `conversation.input.dock`，固定在输入框正上方，只在代码模式出现。折叠头显示「N 个文件 · 检查点 k」，右侧是「保留 / 撤销 / 查看变更」；每行给出文件图标、文件名、所在目录、`+新增 / -删除` 行数，点击行在编辑器打开该文件。列表只包含 **Agent 文件工具真正写过的路径**：Host 监听 `fs/write-intent` / `fs/edit-intent` / `fs/delete-intent`，按工具执行关联 Session，并在写入前后记录行数，因此工作区里原有的、Agent 没碰过的文件永远不会出现（bash 等 shell 改动不在记录内）。有 Git 时行数取 `diff --numstat`，没有 Git 时用写入前后的行数。「保留」把当前文件记为已接受（资源管理器与标签页同步清除颜色）并推进检查点；「撤销」二次确认后恢复已跟踪文件、删除新增文件（没有 Git 基线时不可用）。列表由工作台统一轮询驱动（Agent 运行时 0.6s、空闲 2s），目录 watch 还会立即触发一次刷新，所以 Agent 写文件时文件集合、颜色和行数都会跟着变。
-- **对话头**：新建会话（沿用当前工作区，新建后仍留在代码模式）、历史会话下拉（按最后活动时间排序，排除子代理，当前会话打勾，运行中带圆点）、设置（打开官方设置壳）。
-- **Agent 改动 diff**：外部写入磁盘后标签页提示，编辑器就地把「磁盘最新 ↔ 编辑器内容」做成内联 diff；鼠标悬停到修改区域时右下角浮现「保留 / 撤销」，逐块决定，全部决定后一次性落盘（全保留不改写磁盘，撤回部分则写回合并结果）。
-- **内置终端**：xterm 终端，多标签、自适应尺寸，走官方 `remote.terminal` 的 attach 协议（快照 + 有序输出 + 序列化输入）；终端属于**工作区**而不是某次对话——从代码模式切到 Agent 再切回来、或者在同一个工作区里新建会话/切换历史会话，shell、滚动缓冲区与标签都还在，只有换到另一个工作区才会另开一套。
+![dsh-coder code mode](./docs/screenshot.png)
 
-## 安装
+## Features
+
+- **Three-column workbench**: explorer / editor / conversation, with draggable column widths, double-click to reset, layout remembered in `localStorage`.
+- **Monaco editor**: multiple tabs, syntax highlighting, find and replace, undo/redo, unsaved markers, `Cmd/Ctrl+S` to save, baseline-conflict banner. Tabs belong to the **workspace**: creating a session or switching history within the same workspace keeps the open files, the active tab and the unsaved markers.
+- **Image preview**: `png/jpg/jpeg/gif/webp/avif/bmp/ico/svg` render as images instead of opening as source text, transparent images get a checkerboard background, and clicking an image path in the conversation shows it. Such tabs have no save action and no language mode.
+- **Explorer (VS Code shape)**: title toolbar (new file / new folder / refresh / collapse all / more menu); a collapsible "Open Editors" section; a root folder row; 22px rows, 8px indent guides per level and file icons tinted by type; with the tree focused, typing filters by name (highlighted matches, a match count on directories, `Esc` to clear); lazy loading per session workspace, refreshed by directory-level `changes` subscriptions that are dropped when a folder is collapsed. Files the agent creates or edits are colored like VS Code's working tree — green `A` for added, yellow `M` for modified, red `D` for deleted — and the tab strip and Open Editors carry the same colors; with Git the baseline is `git status` (marks disappear after a commit), and in a fresh non-Git project every file that appears is colored as added. The context menu, inline rename, delete and copy/cut/paste are kept; narrow windows collapse the explorer to a 48px icon rail that expands on hover.
+- **Conversation panel**: reuses the official `conversation.content` Component Factory in its `embedded` variant, so streaming replies, tool-call cards, the composer and the model picker are all native.
+- **File change list**: mounted through `conversation.input.dock` and pinned right above the composer, only in code mode. The folded header shows "N files · checkpoint k" with Keep / Revert / Review on the right; each row gives the file icon, name, directory and `+/−` line counts, and clicking a row opens the file in the editor. The list only contains paths the **agent's file tools actually wrote**: the Host listens to `fs/write-intent`, `fs/edit-intent` and `fs/delete-intent`, associates each tool call with a Session and records line counts before and after the write, so files that already existed and were never touched never appear (shell changes made through bash are not recorded). With Git the line counts come from `diff --numstat`; without Git they come from the before/after counts. Keep marks the file accepted (the explorer and the tab strip clear their colors in step) and advances the checkpoint; Revert, after a confirmation, restores tracked files and deletes added ones (unavailable without a Git baseline). One polling loop drives the list (0.6s while the agent runs, 2s idle), and a directory watch triggers an immediate refresh, so the file set, colors and counts follow the agent's writes.
+- **Conversation header**: new session (keeps the current workspace and stays in code mode), a history dropdown (sorted by last activity, sub-agents excluded, the current session checked, running ones dotted) and settings (opens the official settings shell).
+- **Agent change diff**: when something outside the editor writes a file, the tab is flagged and the editor turns "latest on disk ↔ editor contents" into an inline diff in place; hovering a changed region reveals Keep / Undo at the bottom right, one decision per hunk, all written once when no hunk is left (keeping everything writes nothing, undoing some writes the merged result back). The Host keeps each file's **pre-first-write** text, so a file that was closed at write time and only opened later (or from the change list) still enters the same inline diff. A created file has nothing on the removed side, so its whole body is colored as one added block — no empty red deletion line. The side the agent wrote is a normal editable editor: it can be corrected by hand and the edit is written through to disk after a short pause (pressing Keep first is not required); Keep / Accept all from then on just adopts what is already written, while Undo / Discard all rolls back both the hand edit and the agent's change. Pressing Keep in the change list closes the matching review immediately and takes the disk contents, so already-decided changes are not shown again.
+- **Built-in terminal**: xterm terminals, multiple tabs, auto-resizing, over the official `remote.terminal` attach protocol (snapshot + ordered output + serialized input). Terminals belong to the **workspace** rather than to one conversation: switching from code mode to the agent and back, or creating/switching sessions inside a workspace, keeps the shell, the scrollback and the tabs; only moving to another workspace opens a new set.
+
+## Install
 
 ```bash
-# 从本地目录安装（会链接，使用该目录自己的 node_modules）
+# From a local directory (links it, using that directory's own node_modules)
 dsh plugin --profile coder add /path/to/dsh-coder
 
-# 或发布后用包名安装
+# Or from the repository URL (the install builds lib)
+dsh plugin --profile coder add github:runnerrjg/dsh-coder
+
+# Or by package name once published
 dsh plugin --profile coder add dsh-coder
 
-# 检查组合树，确认出现 # == dsh-coder 层
+# Check the composed tree for the `# == dsh-coder` layer
 dsh --profile coder --dump-config
 
-# 启动 Web UI
+# Start the Web UI
 dsh --profile coder web
 ```
 
-`dsh plugin add` 支持 `./dir`、`github:user/repo` 与 npm 包名。git 安装会执行本包的 `prepare` 脚本构建产物，需要在 dsh 的 `allowBuilds` 中放行。
+`dsh plugin add` accepts `./dir`, `github:user/repo` and npm package names. A git install runs this package's `prepare` script to build its artifacts, so dsh has to allow it in `allowBuilds`.
 
-## 使用
+## Usage
 
-1. 打开 dsh Web UI，在对话面板右上角点击 **Code** 进入代码模式；左侧边栏会自动收起，把整块主区域让给工作台（左上角的展开按钮仍在）。
-2. 若当前没有会话，先选择一个工作区/会话；代码模式跟随该会话的工作区根目录。
-3. 资源管理器单击目录展开/折叠、单击文件在中间打开；聚焦树后直接键入可按名称过滤（`Esc` 清除），`F2` 重命名、`Delete` 删除；右侧对话照常发消息。
-4. `Cmd/Ctrl+S` 保存，`Cmd/Ctrl+J` 开关终端，`Cmd/Ctrl+Shift+E` 回到对话界面；退出时代码模式会恢复你原来的侧边栏状态。
+1. Open the dsh Web UI and click **Code** in the top right of the conversation panel; the left sidebar collapses and the whole main area becomes the workbench (the expand button stays in the top left).
+2. If there is no session yet, pick a workspace/session first; code mode follows that session's workspace root.
+3. In the explorer, click a directory to expand or collapse it and a file to open it in the middle; with the tree focused, typing filters by name (`Esc` clears), `F2` renames and `Delete` deletes; the conversation on the right works as usual.
+4. `Cmd/Ctrl+S` saves, `Cmd/Ctrl+J` toggles the terminal and `Cmd/Ctrl+Shift+E` returns to the conversation; leaving code mode restores the sidebar state you had.
 
-## 版本兼容
+## Version compatibility
 
-`engines.dsh` 声明为 `>=0.2.2-0 <0.2.4`，即同时支持 0.2.2 与 0.2.3。与 0.2.2 的差异已按源码核对：
+`engines.dsh` is declared as `>=0.2.2-0 <0.2.4`, so both 0.2.2 and 0.2.3 are supported. The differences from 0.2.2 were checked against its source:
 
-| 依赖点 | 0.2.2 | 0.2.3 | 处理 |
+| Dependency | 0.2.2 | 0.2.3 | Handling |
 | --- | --- | --- | --- |
-| `conversation.content` 工厂 | 存在，入参 `variant/phase/hero` | 另含 `onWorkspaceSelected` | 两者都传；0.2.2 忽略多余字段 |
-| `main` keyed 槽 + `layout.selectPanel` | 一致 | 一致 | 直接使用 |
-| `conversation.session.header.utilities` 注册 | 存在（list） | 一致 | 右上角 Code 入口注册于此 |
-| `layout.toggleSidebar` | 存在 | 一致 | 进入代码模式时收起左侧栏，退出时恢复 |
-| `slots.inject(key, function*)` | 一致 | 一致 | 用 generator 形式 |
-| `workspaceFiles.read/list/changes` | 线上标识为 SessionId（Typert lookup 解析 scope） | 同 | 传 sessionId 即可 |
-| `terminal.*` | 首参是 `Agent`，线上标识为 SessionId | 同 | 传 sessionId 即可 |
-| `retainedBy.mainView` | 由 `ui-session` 声明 | 同 | 用它定位当前会话 |
-| `sidebarRight.openResource(address)` | 对话里的文件链接经它打开 | 同 | 代码模式下接管该调用，把 `dsh-resource://file/session/<id>/<path>` 交给本面板编辑器 |
-| `uiWorkspace.startSession` / `openSession` | 存在（结束时 `selectPanel(null)`） | 同 | 对话头的新建/历史走它，落地后把本面板重新选中 |
-| `settings.open` 快捷键 | `ui-settings-general` 注册（桌面 `primary+Comma`，Web `primary+Alt+Comma`） | 同 | 设置壳没有可编程入口，对话头的设置按钮派发该 keydown |
-| 会话摘要工作目录 | 可能缺失 | 可能缺失 | 缺失时调宿主 `root` 接口 |
+| `conversation.content` factory | Present; takes `variant/phase/hero` | Also takes `onWorkspaceSelected` | Pass both; 0.2.2 ignores the extra fields |
+| `main` keyed slot + `layout.selectPanel` | Same | Same | Used directly |
+| `conversation.session.header.utilities` registration | Present (list) | Same | The top-right Code entry registers there |
+| `layout.toggleSidebar` | Present | Same | Collapse the sidebar on entering code mode, restore it on exit |
+| `slots.inject(key, function*)` | Same | Same | Used in generator form |
+| `workspaceFiles.read/list/changes` | Wire identity is a SessionId (Typert lookup resolves the scope) | Same | Passing a sessionId is enough |
+| `terminal.*` | First argument is an `Agent`; wire identity is a SessionId | Same | Passing a sessionId is enough |
+| `retainedBy.mainView` | Declared by `ui-session` | Same | Used to locate the current session |
+| `sidebarRight.openResource(address)` | File links in the conversation open through it | Same | Code mode takes the call over and hands `dsh-resource://file/session/<id>/<path>` to this panel's editor |
+| `uiWorkspace.startSession` / `openSession` | Present (ends with `selectPanel(null)`) | Same | The header's new/history actions use them and re-select this panel afterwards |
+| `settings.open` shortcut | Registered by `ui-settings-general` (desktop `primary+Comma`, Web `primary+Alt+Comma`) | Same | The settings shell has no programmatic entry, so the header dispatches that keydown |
+| Session summary working directory | May be missing | May be missing | Falls back to the Host's `root` op |
 
-因此切换版本不需要改客户端代码，只需安装对应版本的 dsh；`ConversationContentInputProps` 的多余字段由 React 忽略，不做版本分支。
+Switching versions therefore needs no client change: just install the matching dsh. Extra fields on `ConversationContentInputProps` are ignored by React, and no version branch is taken.
 
-## 写盘通道
+## Write channel
 
-dsh 的 `workspaceFiles` Remote 明确只读，因此本插件的宿主半注册了一个受鉴权的 POST 路由 `/dsh-coder/api`（`auth: required`），提供：
+dsh's `workspaceFiles` Remote is explicitly read-only, so the Host half of this plugin registers an authenticated POST route `/dsh-coder/api` (`auth: required`) providing:
 
-| op | 说明 |
+| op | Description |
 | --- | --- |
-| `read` / `stat` | 读取文本内容与版本哈希 |
-| `media` | 图片字节的 base64 与 MIME（图片预览用），非图片扩展名直接拒绝 |
-| `write` | 原子写（临时文件 + rename），`expectedVersion` 乐观并发 |
-| `list` / `mkdir` / `remove` | 目录浏览与创建/删除 |
-| `root` | 返回该会话解析后的工作区根（摘要缺路径时使用） |
+| `read` / `stat` | Text contents and the version hash |
+| `media` | base64 bytes and MIME type for image previews; non-image extensions are rejected |
+| `write` | Atomic write (temp file + rename) with `expectedVersion` optimistic concurrency |
+| `list` / `mkdir` / `remove` | Directory listing and creation/removal |
+| `root` | The resolved workspace root of the session (used when a session summary lacks the path) |
+| `vcs` | The workspace's Git baseline status |
+| `agentchanges` | Paths this session's agent file tools wrote, with their line counts |
+| `diffstat` | Line deltas for the given paths (`git diff --numstat` when there is a baseline, before/after counts otherwise) |
+| `baseline` | The text the agent's first write replaced, backing the in-editor review of files that were closed at write time |
+| `revert` | Restore tracked files to their baseline and delete added ones |
 
-所有路径先按会话解析工作区根（`workspaceFiles.scopeOf`），再拒绝 `..`、绝对路径逃逸、符号链接逃逸与 `.git` 内部写入；单文件大小上限 8 MiB，写入前二次校验版本。
+Every path first resolves the workspace root per session (`workspaceFiles.scopeOf`) and then rejects `..`, absolute-path escapes, symlink escapes and writes inside `.git`; single files are capped at 8 MiB and the version is checked again right before writing.
 
-## 开发
+## Development
 
 ```bash
-npm install          # 安装依赖（prepare 会先跑一次构建）
-npm run build        # 构建 worker → 内联 → host lib/index.js + client lib/client.js
+npm install          # install dependencies (prepare runs a first build)
+npm run build        # worker → inline → host lib/index.js + client lib/client.js
 npm run typecheck    # tsc --noEmit
-npm test             # host 单元/集成测试 + 客户端 bundle 冒烟测试
+npm test             # host unit/integration tests + the client bundle smoke test
 ```
 
-构建约定与 dsh 的客户端加载器一致：
+The build matches dsh's client loader:
 
-- `lib/client.js` 是一个 CommonJS 闭包工厂，外包 `window.__ModuleLoader__.load({ id, factory })`。
-- 只有平台模块（`react`、`react-dom`、`@deepseek-ai/cordis` 等）保持外部 `require`，Monaco / xterm 与全部业务代码内联，因此单文件约 5.7 MB（gzip 约 1.4 MB）。
-- Monaco 的 `editor.worker` 单独打成 IIFE 后作为字符串内联，运行时用 Blob URL 构造 worker，避免依赖宿主的资源路由。
-- Monaco 与 xterm 的 CSS 由构建插件收集为文本，首次挂载时注入一个 `<style>`。
+- `lib/client.js` is a CommonJS closure factory wrapped in `window.__ModuleLoader__.load({ id, factory })`.
+- Only platform modules (`react`, `react-dom`, `@deepseek-ai/cordis`, …) stay external `require`s; Monaco, xterm and all business code are inlined, so the single file is about 5.7 MB (~1.4 MB gzipped).
+- Monaco's `editor.worker` is built separately as an IIFE, inlined as a string and turned into a worker through a Blob URL at runtime, so no host asset route is needed.
+- Monaco and xterm CSS is collected as text by a build plugin and injected as one `<style>` on first mount.
 
-### 目录
+### Layout
 
 ```
-src/index.ts                  宿主插件：路由注册与错误映射
-src/host/files.ts             读写核心：路径校验、原子写、版本哈希
-src/client/index.ts           客户端插件：注册 main 面板、会话作用域槽、侧边栏入口
-src/client/panel/             对话头部入口、工作台外壳、会话发现
-src/client/explorer/          目录树、Open Editors 与变更订阅
-src/client/editor/            Monaco 引导、标签编辑、Diff 视图、worker 入口
-src/client/chat/              embedded 变体的官方对话
-src/client/terminal/          xterm + remote.terminal attach 客户端
-src/client/ui/                图标与设计 token 样式
+src/index.ts                  Host plugin: route registration and error mapping
+src/host/files.ts             Read/write core: path validation, atomic writes, version hashes
+src/client/index.ts           Client plugin: main panel, session-scoped slots, sidebar entry
+src/client/panel/             Header entry, workbench shell, session discovery
+src/client/explorer/          Tree, Open Editors and change subscriptions
+src/client/editor/            Monaco bootstrap, tab editing, diff view, worker entry
+src/client/chat/              The official conversation in its embedded variant
+src/client/terminal/          xterm + remote.terminal attach client
+src/client/ui/                Icons and design-token styles
 ```
 
-## 已知限制
+## Known limitations
 
-- **语言智能**：Monaco 只带内置 Monarch 高亮与基础编辑能力，未接入 TypeScript/JSON 语言服务 worker，也没有 LSP 补全。
-- **平台**：写盘通道走同源 HTTP，面向 Web UI；Desktop（`file://` + IPC fetch）需另行验证。
-- **终端**：未实现 `retain` 长连接保活，长时间空闲后终端可能被宿主回收；重连后以快照恢复屏幕。
-- **diff 基线**：对比的是「编辑器载入/保存时的内容」与「磁盘最新内容」，暂未接入 git HEAD。
-- **端到端验证**：本仓库未在已启动的 dsh Web UI 上跑过 Playwright 冒烟；当前验证覆盖宿主路由集成测试、路径安全单测与客户端 bundle 加载/注册冒烟。
+- **Language intelligence**: Monaco ships only its built-in Monarch highlighting and basic editing — no TypeScript/JSON language-service worker and no LSP completion.
+- **Platform**: the write channel is same-origin HTTP aimed at the Web UI; Desktop (`file://` + IPC fetch) still needs verification.
+- **Terminal**: no `retain` keep-alive, so a long-idle terminal may be reclaimed by the host; reconnecting restores the screen from a snapshot.
+- **Diff baseline**: compares "the contents the editor loaded or last saved" with "the latest contents on disk"; git HEAD is not wired in yet.
+- **End-to-end**: this repository has no Playwright smoke run against a live dsh Web UI yet; coverage is the Host route integration tests, the path-safety unit tests and the client bundle load/register smoke test.
 
 ## License
 
